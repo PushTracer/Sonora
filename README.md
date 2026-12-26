@@ -133,7 +133,7 @@ flowchart LR
 
 ### 环境要求
 
-- **Rust**: 稳定版工具链（Windows 下通过 [rust-toolchain.toml](rust-toolchain.toml) 锁定 `stable-x86_64-pc-windows-gnullvm`）
+- **Rust**: 稳定版工具链（Windows 默认支持 MSVC，若使用 LLVM-MinGW 可自行在本地配置 `rust-toolchain.toml` 锁定 `gnullvm`）
 - **Node.js**: 20+ 与 npm
 - **平台依赖**: Windows 11 / 10 WebView2 Runtime（macOS / Linux 需对应 Tauri v2 系统依赖）
 

@@ -3,6 +3,7 @@ apps/desktop/ui/node_modules
 apps/desktop/ui/dist
 apps/desktop/src-tauri/gen
 .cargo/config.toml
+rust-toolchain.toml
 bili-music-dev-spec.md
 *.db
 *.db-wal
