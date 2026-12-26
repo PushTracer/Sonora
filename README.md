@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/hero-banner.jpg" alt="Sonora — Liquid Glass Bilibili Desktop Audio Player" width="100%" />
+<img src="docs/assets/hero-banner.png" alt="Sonora — Liquid Glass Bilibili Desktop Audio Player" width="100%" />
 
 <br />
 
@@ -44,7 +44,7 @@
 基于封面实时提取的 **OKLCH** 调色盘驱动 WebGL2 流体渐变天幕，配合 **60Hz** 频谱律动、流光丝绸时间轴与景深高斯模糊歌词。
 
 <p align="center">
-  <img src="docs/assets/stage-showcase.jpg" alt="Sonora Immersive Lyrics Stage" width="100%" />
+  <img src="docs/assets/stage-showcase.png" alt="Sonora Immersive Lyrics Stage" width="100%" />
 </p>
 
 ---
@@ -54,7 +54,11 @@
 内置 5 套暗色与亮色精选玻璃主题，所有色彩、毛玻璃模糊度、圆角、背景渐变/壁纸与安全自定义 CSS 均可实时预览，并同步至**主窗口、自定义托盘弹窗与实时性能监控浮窗**。
 
 <p align="center">
-  <img src="docs/assets/themes-gallery.jpg" alt="Sonora Multi-Theme Showcase" width="100%" />
+  <img src="docs/assets/themes-gallery.png" alt="Sonora Multi-Theme Showcase" width="100%" />
+</p>
+
+<p align="center">
+  <sub>以上展示图均为 Sonora 实际界面 2x 高清截图排版合成，无任何概念图或虚构界面。</sub>
 </p>
 
 ---
@@ -85,6 +89,10 @@ Sonora 将主题设计为开放的 JSON 插件规范（`.sonora-theme.json` + `r
   - `赛博霓虹` (`cyber-neon`) · `京都和纸` (`kyoto-paper`) · `午夜鸢尾` (`midnight-violet`) · `宇治晨雾` (`matcha-mist`) · `落日余晖` (`sunset-synth`)
 
 详细规范与投稿方式请参阅 [themes/README.md](themes/README.md)。
+
+<p align="center">
+  <img src="docs/assets/theme-studio.png" alt="Sonora Theme Studio and Plugin Hub" width="100%" />
+</p>
 
 ---
 
