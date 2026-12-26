@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "midnight-violet",
+  "name": "午夜鸢尾",
+  "author": "Sonora Community",
+  "version": "1.0.0",
+  "description": "静谧午夜紫晶玻璃与兰花微光，适合深夜聆听",
+  "appearance": "dark",
+  "preview_colors": ["#120f24", "#a78bfa", "#e879f9"],
+  "tokens": {
+    "accent": "#a78bfa",
+    "accent_secondary": "#e879f9",
+    "surface_window": "rgba(18, 15, 36, 0.72)",
+    "surface_sidebar": "rgba(28, 22, 54, 0.54)",
+    "surface_card": "rgba(196, 181, 253, 0.06)",
+    "surface_card_hover": "rgba(196, 181, 253, 0.11)",
+    "surface_dock": "rgba(24, 20, 46, 0.80)",
+    "surface_modal": "rgba(20, 16, 40, 0.93)",
+    "text_primary": "rgba(248, 245, 255, 0.95)",
+    "text_secondary": "rgba(214, 204, 245, 0.68)",
+    "text_muted": "rgba(170, 156, 218, 0.45)",
+    "rim_inner": "rgba(167, 139, 250, 0.22)",
+    "rim_subtle": "rgba(167, 139, 250, 0.11)",
+    "glass_blur_px": 30,
+    "border_radius_px": 16
+  },
+  "wallpaper": {
+    "kind": "gradient",
+    "value": "radial-gradient(circle at 22% 16%, rgba(167, 139, 250, 0.25), transparent 46%), radial-gradient(circle at 82% 84%, rgba(232, 121, 249, 0.18), transparent 48%), linear-gradient(140deg, #0d0b1a 0%, #191432 100%)",
+    "opacity": 0.94,
+    "blur_px": 0
+  },
+  "tags": ["暗色", "紫调", "氛围"],
+  "is_builtin": false
+}

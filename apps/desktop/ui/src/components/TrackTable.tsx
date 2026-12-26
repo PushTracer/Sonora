@@ -1,0 +1,392 @@
+import { useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { motion } from "motion/react";
+import {
+  CheckSquare,
+  ChevronDown,
+  ChevronRight,
+  Heart,
+  ListPlus,
+  Loader2,
+  Play,
+  Scissors,
+  Search,
+  Sparkles,
+  Square,
+  Trash2,
+} from "lucide-react";
+import {
+  sonoraCoverUrl,
+  type PlayableTrack,
+  type PlaybackState,
+  type Track,
+  type TrackPart,
+} from "../lib/ipc";
+import { SPRING_SNAPPY } from "../lib/motion";
+
+interface TrackTableProps {
+  tracks: Track[];
+  currentBvid: string | null;
+  playbackState?: PlaybackState;
+  favoritedIds: Set<number>;
+  expandedParts: Record<string, TrackPart[]>;
+  clippedBvids?: Set<string>;
+  selectionMode?: boolean;
+  selectedIndices?: Set<number>;
+  onToggleSelect?: (index: number) => void;
+  onPlayTrack: (track: Track, index: number) => void;
+  onPlayPart: (track: Track, part: TrackPart) => void;
+  onToggleExpand: (track: Track) => void;
+  onToggleFavorite: (track: Track) => void;
+  onFindAlternative: (track: Track) => void;
+  onAddPartToPlaylist: (track: Track, part?: TrackPart) => void;
+  onEditClip?: (track: Track, cid?: number) => void;
+  onRemoveItem?: (index: number) => void;
+}
+
+function formatDuration(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = Math.max(0, Math.floor(sec % 60));
+  return `${m}:${s.toString().padStart(2, "0")}`;
+}
+
+export function trackToPlayable(track: Track, part?: TrackPart): PlayableTrack {
+  return {
+    bvid: track.bvid,
+    aid: track.aid,
+    cid: part ? part.cid : 0,
+    title: track.title,
+    part_title: part ? part.part_title : null,
+    owner_name: track.owner_name,
+    cover_url: track.cover_url,
+    cover_hash: track.cover_hash,
+    duration_sec: part ? part.duration_sec : track.duration_sec,
+  };
+}
+
+interface FlatRow {
+  kind: "track" | "part";
+  key: string;
+  track: Track;
+  trackIndex: number;
+  part?: TrackPart;
+}
+
+/**
+ * 120fps virtualized track list supporting 10,000+ rows, inline multi-P expansion,
+ * spring heart burst sync, and invalid-track "search alternative" quick action.
+ */
+export function TrackTable({
+  tracks,
+  currentBvid,
+  playbackState,
+  favoritedIds,
+  expandedParts,
+  clippedBvids,
+  selectionMode = false,
+  selectedIndices,
+  onToggleSelect,
+  onPlayTrack,
+  onPlayPart,
+  onToggleExpand,
+  onToggleFavorite,
+  onFindAlternative,
+  onAddPartToPlaylist,
+  onEditClip,
+  onRemoveItem,
+}: TrackTableProps) {
+  const parentRef = useRef<HTMLDivElement>(null);
+  const [burstId, setBurstId] = useState<string | null>(null);
+
+  const rows = useMemo<FlatRow[]>(() => {
+    const out: FlatRow[] = [];
+    tracks.forEach((track, trackIndex) => {
+      out.push({ kind: "track", key: `t:${track.bvid}:${trackIndex}`, track, trackIndex });
+      const parts = expandedParts[track.bvid];
+      if (parts && parts.length > 0) {
+        parts.forEach((part) => {
+          out.push({
+            kind: "part",
+            key: `p:${track.bvid}:${part.cid}`,
+            track,
+            trackIndex,
+            part,
+          });
+        });
+      }
+    });
+    return out;
+  }, [tracks, expandedParts]);
+
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => parentRef.current,
+    estimateSize: (index) => (rows[index]?.kind === "part" ? 42 : 60),
+    overscan: 12,
+  });
+
+  if (tracks.length === 0) {
+    return null;
+  }
+
+  return (
+    <div ref={parentRef} className="min-h-0 flex-1 overflow-y-auto pr-1">
+      <div
+        className="relative w-full"
+        style={{ height: `${virtualizer.getTotalSize()}px` }}
+      >
+        {virtualizer.getVirtualItems().map((vRow) => {
+          const row = rows[vRow.index];
+          if (!row) return null;
+
+          if (row.kind === "part" && row.part) {
+            const p = row.part;
+            return (
+              <div
+                key={row.key}
+                className="absolute left-0 top-0 w-full px-1"
+                style={{
+                  height: `${vRow.size}px`,
+                  transform: `translateY(${vRow.start}px)`,
+                }}
+              >
+                <div className="ml-11 flex h-[36px] items-center gap-3 rounded-lg border border-white/[0.05] bg-white/[0.03] px-3 text-xs transition hover:bg-white/[0.08]">
+                  <span className="w-6 text-right text-[11px] text-white/35 tabular-nums">
+                    P{p.page_num}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onPlayPart(row.track, p)}
+                    className="flex flex-1 items-center gap-2 truncate text-left text-white/80 hover:text-white"
+                  >
+                    <Play size={11} strokeWidth={2} className="shrink-0 text-indigo-300" />
+                    <span className="truncate">{p.part_title || `分 P ${p.page_num}`}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onEditClip?.(row.track, p.cid)}
+                    className="rounded p-1 text-white/40 transition hover:bg-white/10 hover:text-indigo-200"
+                    title="截取音频片段"
+                  >
+                    <Scissors size={13} strokeWidth={1.75} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAddPartToPlaylist(row.track, p)}
+                    className="rounded p-1 text-white/40 transition hover:bg-white/10 hover:text-white"
+                    title="加入曲库"
+                  >
+                    <ListPlus size={13} strokeWidth={1.75} />
+                  </button>
+                  <span className="w-12 text-right text-[11px] text-white/40 tabular-nums">
+                    {formatDuration(p.duration_sec)}
+                  </span>
+                </div>
+              </div>
+            );
+          }
+
+          const { track, trackIndex } = row;
+          const isCurrent = currentBvid === track.bvid;
+          const isBuffering = isCurrent && playbackState === "buffering";
+          const isFav = favoritedIds.has(track.aid);
+          const isExpanded = Boolean(expandedParts[track.bvid]);
+          const isClipped = Boolean(clippedBvids?.has(track.bvid));
+          const isSelected = Boolean(selectedIndices?.has(trackIndex));
+          const cover = sonoraCoverUrl(track.cover_hash, 256);
+
+          return (
+            <div
+              key={row.key}
+              className="absolute left-0 top-0 w-full pb-1.5"
+              style={{
+                height: `${vRow.size}px`,
+                transform: `translateY(${vRow.start}px)`,
+              }}
+            >
+              <div
+                className={`group flex h-[54px] w-full items-center gap-3 rounded-xl border px-3 transition ${
+                  isSelected
+                    ? "border-sky-400/45 bg-sky-500/15"
+                    : isCurrent
+                      ? "border-indigo-400/35 bg-indigo-500/15"
+                      : "border-white/[0.06] bg-white/[0.04] hover:bg-white/[0.08]"
+                } ${track.is_invalid ? "opacity-55" : ""}`}
+              >
+                {selectionMode ? (
+                  <button
+                    type="button"
+                    onClick={() => onToggleSelect?.(trackIndex)}
+                    className="flex w-7 shrink-0 items-center justify-center text-sky-300"
+                    title={isSelected ? "取消选择" : "选择"}
+                  >
+                    {isSelected ? <CheckSquare size={15} /> : <Square size={15} className="text-white/40" />}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => !track.is_invalid && onPlayTrack(track, trackIndex)}
+                    disabled={track.is_invalid}
+                    className="flex w-7 shrink-0 items-center justify-center text-xs text-white/40 tabular-nums"
+                  >
+                    {isBuffering ? (
+                      <Loader2 size={14} className="animate-spin text-indigo-300" />
+                    ) : isCurrent ? (
+                      <Sparkles size={13} className="text-indigo-300" />
+                    ) : (
+                      <>
+                        <span className="group-hover:hidden">{trackIndex + 1}</span>
+                        <Play size={13} strokeWidth={2} className="hidden text-white group-hover:inline" />
+                      </>
+                    )}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => !track.is_invalid && onPlayTrack(track, trackIndex)}
+                  disabled={track.is_invalid}
+                  className="h-10 w-14 shrink-0 overflow-hidden rounded-lg bg-white/10"
+                >
+                  {cover ? (
+                    <img
+                      src={cover}
+                      alt=""
+                      loading="lazy"
+                      onError={(e) => {
+                        e.currentTarget.style.display = "none";
+                      }}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center text-[10px] text-white/30">
+                      BV
+                    </div>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    selectionMode
+                      ? onToggleSelect?.(trackIndex)
+                      : !track.is_invalid && onPlayTrack(track, trackIndex)
+                  }
+                  disabled={!selectionMode && track.is_invalid}
+                  className="min-w-0 flex-1 text-left"
+                >
+                  <div className="truncate text-[13px] font-medium text-white/94">
+                    {track.title}
+                    {isBuffering && (
+                      <span className="ml-2 inline-flex items-center gap-1 rounded bg-indigo-500/25 px-1.5 py-0.5 text-[10px] text-indigo-200">
+                        <Loader2 size={9} className="animate-spin" />
+                        缓冲中
+                      </span>
+                    )}
+                    {isClipped && (
+                      <span className="ml-2 inline-flex items-center gap-0.5 rounded bg-indigo-500/25 px-1.5 py-0.5 text-[10px] text-indigo-200">
+                        <Scissors size={9} />
+                        已截取
+                      </span>
+                    )}
+                    {track.is_invalid && (
+                      <span className="ml-2 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-white/70">
+                        已失效
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 truncate text-[11px] text-white/48">
+                    {track.owner_name}
+                    {track.page_count > 1 && ` · ${track.page_count}P 合集`}
+                  </div>
+                </button>
+
+                {track.is_invalid ? (
+                  <button
+                    type="button"
+                    onClick={() => onFindAlternative(track)}
+                    className="inline-flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[11px] text-amber-200 transition hover:bg-amber-400/20"
+                  >
+                    <Search size={11} strokeWidth={1.75} />
+                    搜索替代源
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-1">
+                    {track.page_count > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleExpand(track)}
+                        className="inline-flex items-center gap-0.5 rounded-lg px-2 py-1 text-[11px] text-white/55 transition hover:bg-white/10 hover:text-white"
+                        title="展开多 P 分集"
+                      >
+                        {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                        {track.page_count}P
+                      </button>
+                    )}
+
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.8 }}
+                      animate={burstId === track.bvid ? { scale: [1, 1.32, 1] } : { scale: 1 }}
+                      transition={SPRING_SNAPPY}
+                      onClick={() => {
+                        setBurstId(track.bvid);
+                        window.setTimeout(() => setBurstId(null), 350);
+                        onToggleFavorite(track);
+                      }}
+                      className={`rounded-lg p-1.5 transition hover:bg-white/10 ${
+                        isFav ? "text-rose-400" : "text-white/35 opacity-0 group-hover:opacity-100 hover:text-rose-300"
+                      }`}
+                      title="同步收藏至 B 站默认夹"
+                    >
+                      <Heart size={14} strokeWidth={1.75} fill={isFav ? "currentColor" : "none"} />
+                    </motion.button>
+
+                    {onEditClip && (
+                      <button
+                        type="button"
+                        onClick={() => onEditClip(track)}
+                        className={`rounded-lg p-1.5 transition hover:bg-white/10 ${
+                          isClipped
+                            ? "text-indigo-300"
+                            : "text-white/35 opacity-0 group-hover:opacity-100 hover:text-indigo-200"
+                        }`}
+                        title="截取音频片段（时间码）"
+                      >
+                        <Scissors size={14} strokeWidth={1.75} />
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => onAddPartToPlaylist(track)}
+                      className="rounded-lg p-1.5 text-white/35 opacity-0 transition group-hover:opacity-100 hover:bg-white/10 hover:text-white"
+                      title="加入曲库"
+                    >
+                      <ListPlus size={14} strokeWidth={1.75} />
+                    </button>
+
+                    {onRemoveItem && (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveItem(trackIndex)}
+                        className="rounded-lg p-1.5 text-white/35 opacity-0 transition group-hover:opacity-100 hover:bg-rose-500/20 hover:text-rose-200"
+                        title="从歌单快捷移除"
+                      >
+                        <Trash2 size={14} strokeWidth={1.75} />
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <span className="w-12 shrink-0 text-right text-xs text-white/45 tabular-nums">
+                  {formatDuration(track.duration_sec)}
+                </span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

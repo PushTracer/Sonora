@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "matcha-mist",
+  "name": "宇治晨雾",
+  "author": "Sonora Community",
+  "version": "1.0.0",
+  "description": "清透鼠尾草抹茶白玻璃，清新自然的昼光质感",
+  "appearance": "light",
+  "preview_colors": ["#eff5f0", "#2f855a", "#38a169"],
+  "tokens": {
+    "accent": "#2f855a",
+    "accent_secondary": "#38a169",
+    "surface_window": "rgba(239, 245, 240, 0.90)",
+    "surface_sidebar": "rgba(250, 253, 250, 0.76)",
+    "surface_card": "rgba(22, 54, 38, 0.045)",
+    "surface_card_hover": "rgba(22, 54, 38, 0.085)",
+    "surface_dock": "rgba(250, 253, 250, 0.85)",
+    "surface_modal": "rgba(244, 249, 245, 0.96)",
+    "text_primary": "rgba(19, 38, 28, 0.92)",
+    "text_secondary": "rgba(40, 68, 52, 0.68)",
+    "text_muted": "rgba(74, 108, 88, 0.56)",
+    "rim_inner": "rgba(22, 54, 38, 0.12)",
+    "rim_subtle": "rgba(22, 54, 38, 0.075)",
+    "glass_blur_px": 28,
+    "border_radius_px": 14
+  },
+  "wallpaper": {
+    "kind": "gradient",
+    "value": "radial-gradient(circle at 14% 16%, rgba(47, 133, 90, 0.13), transparent 46%), radial-gradient(circle at 86% 84%, rgba(56, 161, 105, 0.11), transparent 48%), linear-gradient(145deg, #f5faf6 0%, #e4eee6 100%)",
+    "opacity": 1.0,
+    "blur_px": 0
+  },
+  "tags": ["亮色", "自然", "护眼"],
+  "is_builtin": false
+}

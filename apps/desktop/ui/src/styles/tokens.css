@@ -1,0 +1,238 @@
+@import "tailwindcss";
+
+:root {
+  --font-ui: "SF Pro Display", "SF Pro Text", "PingFang SC",
+    "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif;
+
+  --text-primary: rgba(255, 255, 255, 0.94);
+  --text-secondary: rgba(255, 255, 255, 0.64);
+  --text-muted: rgba(255, 255, 255, 0.42);
+
+  --surface-window: rgba(14, 15, 22, 0.68);
+  --surface-sidebar: rgba(24, 26, 36, 0.50);
+  --surface-card: rgba(255, 255, 255, 0.055);
+  --surface-card-hover: rgba(255, 255, 255, 0.095);
+  --surface-dock: rgba(22, 24, 34, 0.72);
+  --surface-modal: rgba(20, 22, 32, 0.90);
+
+  --rim-inner: rgba(255, 255, 255, 0.12);
+  --rim-subtle: rgba(255, 255, 255, 0.07);
+
+  --accent: #6c8bff;
+  --accent-secondary: #38bdf8;
+  --accent-soft: rgba(108, 139, 255, 0.2);
+  --accent-border: rgba(108, 139, 255, 0.42);
+
+  --glass-blur: 28px;
+  --radius-shell: 14px;
+
+  --shadow-ambient:
+    0 24px 60px rgba(0, 0, 0, 0.42),
+    0 4px 12px rgba(0, 0, 0, 0.28);
+  --shadow-contact: 0 1px 0 rgba(255, 255, 255, 0.08) inset;
+}
+
+html[data-theme="light"] {
+  --shadow-ambient:
+    0 20px 52px rgba(15, 23, 42, 0.16),
+    0 4px 14px rgba(15, 23, 42, 0.08);
+  --shadow-contact: 0 1px 0 rgba(255, 255, 255, 0.65) inset;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  user-select: none;
+}
+
+.glass-shell {
+  position: relative;
+  background: var(--surface-window);
+  border: 1px solid var(--rim-inner);
+  border-radius: var(--radius-shell);
+  box-shadow: var(--shadow-ambient);
+  overflow: hidden;
+}
+
+.glass-sidebar {
+  background: var(--surface-sidebar);
+  border: 1px solid var(--rim-subtle);
+  box-shadow: var(--shadow-contact);
+  backdrop-filter: blur(var(--glass-blur)) saturate(165%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(165%);
+}
+
+.glass-dock {
+  background: var(--surface-dock);
+  border: 1px solid var(--rim-inner);
+  box-shadow: var(--shadow-ambient), var(--shadow-contact);
+  backdrop-filter: blur(calc(var(--glass-blur) + 8px)) saturate(175%);
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) + 8px)) saturate(175%);
+}
+
+.glass-card {
+  background: var(--surface-card);
+  border: 1px solid var(--rim-subtle);
+  box-shadow: var(--shadow-contact);
+}
+
+.glass-card:hover {
+  background: var(--surface-card-hover);
+}
+
+.sonora-accent-bg {
+  background: linear-gradient(135deg, var(--accent), var(--accent-secondary));
+}
+
+.sonora-accent-pill {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--text-primary);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+html[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.2);
+}
+
+html[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.34);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.badge-hires {
+  background: linear-gradient(135deg, rgba(245, 196, 86, 0.26), rgba(217, 151, 38, 0.14));
+  border: 1px solid rgba(245, 196, 86, 0.45);
+  color: #f9d87c;
+}
+
+.badge-lossless {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.badge-hq {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.72);
+}
+
+/* =========================================================================
+   Light Theme Adaptive Overrides (scoped away from `.sonora-stage-dark`)
+   ========================================================================= */
+
+html[data-theme="light"] .badge-hires {
+  color: #9a5d00;
+  border-color: rgba(202, 138, 4, 0.45);
+  background: linear-gradient(135deg, rgba(250, 204, 21, 0.24), rgba(217, 119, 6, 0.12));
+}
+
+html[data-theme="light"] .badge-lossless {
+  background: rgba(15, 23, 42, 0.08);
+  border-color: rgba(15, 23, 42, 0.18);
+  color: rgba(15, 23, 42, 0.88);
+}
+
+html[data-theme="light"] .badge-hq {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: rgba(30, 41, 59, 0.72);
+}
+
+/* Text colors outside the dark NowPlaying stage and accent solid buttons */
+html[data-theme="light"] :not(.sonora-stage-dark) :is(.text-white, .text-white\/95, .text-white\/94, .text-white\/92, .text-white\/90, .text-white\/88, .text-white\/82, .text-white\/80, .text-white\/78, .text-white\/75, .text-white\/72, .text-white\/70):not(.sonora-on-accent):not(.sonora-on-accent *) {
+  color: var(--text-primary);
+}
+
+html[data-theme="light"] :not(.sonora-stage-dark) :is(.text-white\/68, .text-white\/65, .text-white\/64, .text-white\/60, .text-white\/55, .text-white\/50, .text-white\/48):not(.sonora-on-accent):not(.sonora-on-accent *) {
+  color: var(--text-secondary);
+}
+
+html[data-theme="light"] :not(.sonora-stage-dark) :is(.text-white\/45, .text-white\/42, .text-white\/40, .text-white\/35, .text-white\/30):not(.sonora-on-accent):not(.sonora-on-accent *) {
+  color: var(--text-muted);
+}
+
+html[data-theme="light"] :not(.sonora-stage-dark) :is(.text-indigo-100, .text-indigo-200, .text-indigo-300, .text-sky-100, .text-sky-200, .text-sky-300, .text-emerald-100, .text-emerald-200, .text-emerald-300, .text-rose-100, .text-rose-200, .text-amber-200):not(.sonora-on-accent):not(.sonora-on-accent *) {
+  color: color-mix(in srgb, var(--accent) 76%, #0f172a);
+}
+
+html[data-theme="light"] :not(.sonora-stage-dark) :is(.placeholder-white\/35, .placeholder-white\/40, .placeholder-white\/45)::placeholder {
+  color: var(--text-muted);
+}
+
+/* Surfaces & glass cards in light mode */
+html[data-theme="light"] :not(.sonora-stage-dark) :is(.bg-white\/\[0\.025\], .bg-white\/\[0\.03\], .bg-white\/\[0\.04\], .bg-white\/\[0\.05\], .bg-white\/\[0\.055\], .bg-white\/\[0\.06\], .bg-white\/\[0\.07\], .bg-white\/\[0\.08\], .bg-white\/\[0\.09\]) {
+  background-color: var(--surface-card);
+}
+
+html[data-theme="light"] :not(.sonora-stage-dark) :is(.bg-white\/10, .bg-white\/12, .bg-white\/14, .bg-white\/15) {
+  background-color: var(--surface-card-hover);
+}
+
+html[data-theme="light"] :not(.sonora-stage-dark) :is(.hover\:bg-white\/\[0\.07\]:hover, .hover\:bg-white\/\[0\.08\]:hover, .hover\:bg-white\/10:hover, .hover\:bg-white\/14:hover, .hover\:bg-white\/15:hover, .hover\:bg-white\/20:hover) {
+  background-color: rgba(15, 23, 42, 0.09);
+}
+
+html[data-theme="light"] :not(.sonora-stage-dark) :is(.border-white\/\[0\.06\], .border-white\/\[0\.07\], .border-white\/\[0\.08\], .border-white\/10, .border-white\/12, .border-white\/14, .border-white\/15, .border-white\/20) {
+  border-color: var(--rim-inner);
+}
+
+html[data-theme="light"] :not(.sonora-stage-dark) .hover\:text-white:hover {
+  color: var(--text-primary);
+}
+
+/* Crisp dark transport play/pause pill on light themes */
+html[data-theme="light"] :not(.sonora-stage-dark) .bg-white.text-neutral-950 {
+  background-color: var(--accent);
+  color: #ffffff;
+}
+
+/* Preserve crisp dark translucent modal scrim in light mode */
+html[data-theme="light"] :not(.sonora-stage-dark) .bg-black\/55 {
+  background-color: rgba(15, 23, 42, 0.28);
+}
+
+/* Keep light-mode contrast inside NowPlaying stage strictly dark & luminous */
+.sonora-stage-dark {
+  color: rgba(255, 255, 255, 0.94);
+}

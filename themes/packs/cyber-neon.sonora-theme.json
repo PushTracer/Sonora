@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "cyber-neon",
+  "name": "赛博霓虹",
+  "author": "Sonora Community",
+  "version": "1.0.0",
+  "description": "霓虹洋红与电光青蓝交织的赛博夜色玻璃",
+  "appearance": "dark",
+  "preview_colors": ["#0e091a", "#f43f5e", "#22d3ee"],
+  "tokens": {
+    "accent": "#f43f5e",
+    "accent_secondary": "#22d3ee",
+    "surface_window": "rgba(14, 9, 26, 0.72)",
+    "surface_sidebar": "rgba(24, 14, 42, 0.56)",
+    "surface_card": "rgba(244, 63, 94, 0.06)",
+    "surface_card_hover": "rgba(34, 211, 238, 0.11)",
+    "surface_dock": "rgba(20, 11, 34, 0.80)",
+    "surface_modal": "rgba(18, 10, 30, 0.93)",
+    "text_primary": "rgba(255, 244, 250, 0.95)",
+    "text_secondary": "rgba(220, 210, 242, 0.68)",
+    "text_muted": "rgba(176, 162, 214, 0.45)",
+    "rim_inner": "rgba(34, 211, 238, 0.22)",
+    "rim_subtle": "rgba(244, 63, 94, 0.14)",
+    "glass_blur_px": 28,
+    "border_radius_px": 14
+  },
+  "wallpaper": {
+    "kind": "gradient",
+    "value": "radial-gradient(circle at 14% 16%, rgba(244, 63, 94, 0.26), transparent 44%), radial-gradient(circle at 86% 84%, rgba(34, 211, 238, 0.22), transparent 46%), linear-gradient(135deg, #0b0614 0%, #160a26 100%)",
+    "opacity": 0.92,
+    "blur_px": 0
+  },
+  "tags": ["暗色", "赛博", "高饱和"],
+  "is_builtin": false
+}

@@ -1,0 +1,21 @@
+[package]
+name = "sonora-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sonora-shared.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+reqwest.workspace = true
+moka.workspace = true
+url.workspace = true
+symphonia.workspace = true
+cpal.workspace = true
+rtrb.workspace = true
+rubato.workspace = true
+realfft.workspace = true
+biquad.workspace = true

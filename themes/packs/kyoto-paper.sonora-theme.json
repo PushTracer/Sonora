@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "kyoto-paper",
+  "name": "京都和纸",
+  "author": "Sonora Community",
+  "version": "1.0.0",
+  "description": "温润米白和纸底色与朱印红点缀，柔和护眼亮色",
+  "appearance": "light",
+  "preview_colors": ["#f6f2ea", "#d9483b", "#3b5bdb"],
+  "tokens": {
+    "accent": "#d9483b",
+    "accent_secondary": "#3b5bdb",
+    "surface_window": "rgba(246, 242, 234, 0.90)",
+    "surface_sidebar": "rgba(255, 252, 246, 0.76)",
+    "surface_card": "rgba(48, 38, 28, 0.045)",
+    "surface_card_hover": "rgba(48, 38, 28, 0.085)",
+    "surface_dock": "rgba(255, 252, 246, 0.86)",
+    "surface_modal": "rgba(250, 246, 239, 0.96)",
+    "text_primary": "rgba(38, 32, 26, 0.92)",
+    "text_secondary": "rgba(68, 56, 46, 0.68)",
+    "text_muted": "rgba(110, 94, 80, 0.56)",
+    "rim_inner": "rgba(48, 38, 28, 0.12)",
+    "rim_subtle": "rgba(48, 38, 28, 0.075)",
+    "glass_blur_px": 26,
+    "border_radius_px": 16
+  },
+  "wallpaper": {
+    "kind": "gradient",
+    "value": "radial-gradient(circle at 16% 18%, rgba(217, 72, 59, 0.11), transparent 45%), radial-gradient(circle at 84% 82%, rgba(59, 91, 219, 0.09), transparent 48%), linear-gradient(145deg, #faf7f2 0%, #eee6d8 100%)",
+    "opacity": 1.0,
+    "blur_px": 0
+  },
+  "tags": ["亮色", "人文", "柔和"],
+  "is_builtin": false
+}

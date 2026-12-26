@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "sunset-synth",
+  "name": "落日余晖",
+  "author": "Sonora Community",
+  "version": "1.0.0",
+  "description": "珊瑚橘与暮紫渐变天幕，温暖浪漫的黄昏播放器",
+  "appearance": "dark",
+  "preview_colors": ["#1f121d", "#fb7185", "#f59e0b"],
+  "tokens": {
+    "accent": "#fb7185",
+    "accent_secondary": "#f59e0b",
+    "surface_window": "rgba(31, 18, 29, 0.72)",
+    "surface_sidebar": "rgba(44, 24, 36, 0.56)",
+    "surface_card": "rgba(255, 210, 200, 0.06)",
+    "surface_card_hover": "rgba(255, 210, 200, 0.11)",
+    "surface_dock": "rgba(36, 20, 32, 0.80)",
+    "surface_modal": "rgba(32, 18, 28, 0.93)",
+    "text_primary": "rgba(255, 246, 242, 0.95)",
+    "text_secondary": "rgba(244, 208, 200, 0.68)",
+    "text_muted": "rgba(208, 168, 160, 0.45)",
+    "rim_inner": "rgba(251, 113, 133, 0.22)",
+    "rim_subtle": "rgba(245, 158, 11, 0.12)",
+    "glass_blur_px": 28,
+    "border_radius_px": 15
+  },
+  "wallpaper": {
+    "kind": "gradient",
+    "value": "radial-gradient(circle at 20% 18%, rgba(251, 113, 133, 0.25), transparent 46%), radial-gradient(circle at 82% 84%, rgba(245, 158, 11, 0.20), transparent 50%), linear-gradient(145deg, #180d17 0%, #2a1622 100%)",
+    "opacity": 0.94,
+    "blur_px": 0
+  },
+  "tags": ["暗色", "日落", "暖色"],
+  "is_builtin": false
+}

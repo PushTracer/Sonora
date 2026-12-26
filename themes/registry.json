@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "name": "Sonora 官方社区主题库",
+  "description": "由社区维护的 Sonora Liquid Glass 主题包集合，欢迎通过 Pull Request 投稿。",
+  "themes": [
+    {
+      "id": "cyber-neon",
+      "name": "赛博霓虹",
+      "author": "Sonora Community",
+      "version": "1.0.0",
+      "description": "霓虹洋红与电光青蓝交织的赛博夜色玻璃",
+      "appearance": "dark",
+      "preview_colors": ["#0e091a", "#f43f5e", "#22d3ee"],
+      "tags": ["暗色", "赛博", "高饱和"],
+      "download_url": "https://raw.githubusercontent.com/PushTracer/Sonora/main/themes/packs/cyber-neon.sonora-theme.json"
+    },
+    {
+      "id": "kyoto-paper",
+      "name": "京都和纸",
+      "author": "Sonora Community",
+      "version": "1.0.0",
+      "description": "温润米白和纸底色与朱印红点缀，柔和护眼亮色",
+      "appearance": "light",
+      "preview_colors": ["#f6f2ea", "#d9483b", "#3b5bdb"],
+      "tags": ["亮色", "人文", "柔和"],
+      "download_url": "https://raw.githubusercontent.com/PushTracer/Sonora/main/themes/packs/kyoto-paper.sonora-theme.json"
+    },
+    {
+      "id": "midnight-violet",
+      "name": "午夜鸢尾",
+      "author": "Sonora Community",
+      "version": "1.0.0",
+      "description": "静谧午夜紫晶玻璃与兰花微光，适合深夜聆听",
+      "appearance": "dark",
+      "preview_colors": ["#120f24", "#a78bfa", "#e879f9"],
+      "tags": ["暗色", "紫调", "氛围"],
+      "download_url": "https://raw.githubusercontent.com/PushTracer/Sonora/main/themes/packs/midnight-violet.sonora-theme.json"
+    },
+    {
+      "id": "matcha-mist",
+      "name": "宇治晨雾",
+      "author": "Sonora Community",
+      "version": "1.0.0",
+      "description": "清透鼠尾草抹茶白玻璃，清新自然的昼光质感",
+      "appearance": "light",
+      "preview_colors": ["#eff5f0", "#2f855a", "#38a169"],
+      "tags": ["亮色", "自然", "护眼"],
+      "download_url": "https://raw.githubusercontent.com/PushTracer/Sonora/main/themes/packs/matcha-mist.sonora-theme.json"
+    },
+    {
+      "id": "sunset-synth",
+      "name": "落日余晖",
+      "author": "Sonora Community",
+      "version": "1.0.0",
+      "description": "珊瑚橘与暮紫渐变天幕，温暖浪漫的黄昏播放器",
+      "appearance": "dark",
+      "preview_colors": ["#1f121d", "#fb7185", "#f59e0b"],
+      "tags": ["暗色", "日落", "暖色"],
+      "download_url": "https://raw.githubusercontent.com/PushTracer/Sonora/main/themes/packs/sunset-synth.sonora-theme.json"
+    }
+  ]
+}

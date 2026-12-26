@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  frontend:
+    name: Frontend Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/desktop/ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci || npm install
+      - run: npm run build
+
+  audit:
+    name: Architecture Compliance Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check core crate isolation
+        run: |
+          if grep -rnE '\btauri\b' crates/*/Cargo.toml; then
+            echo "ERROR: core crates must not depend on tauri"
+            exit 1
+          fi
+      - name: Check thin-UI boundary
+        run: |
+          if grep -rnE 'api\.bilibili\.com|SESSDATA|bili_jct|refresh_token' apps/desktop/ui/src; then
+            echo "ERROR: UI layer must not contain Bilibili API or secrets"
+            exit 1
+          fi
+      - name: Validate theme registry JSON
+        run: |
+          python3 -c 'import json, glob; json.load(open("themes/registry.json")); [json.load(open(p)) for p in glob.glob("themes/packs/*.json")]; print("Theme JSON valid")'
+
+  rust-check:
+    name: Rust Core Tests (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p sonora-shared -p sonora-store -p sonora-bili -p sonora-audio

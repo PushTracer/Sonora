@@ -1,0 +1,11 @@
+/target
+apps/desktop/ui/node_modules
+apps/desktop/ui/dist
+apps/desktop/src-tauri/gen
+.cargo/config.toml
+bili-music-dev-spec.md
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+Thumbs.db

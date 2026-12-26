@@ -1,0 +1,51 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sonora-shared",
+    "crates/sonora-bili",
+    "crates/sonora-audio",
+    "crates/sonora-store",
+    "crates/sonora-os",
+    "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+sonora-shared = { path = "crates/sonora-shared" }
+sonora-bili = { path = "crates/sonora-bili" }
+sonora-audio = { path = "crates/sonora-audio" }
+sonora-store = { path = "crates/sonora-store" }
+sonora-os = { path = "crates/sonora-os" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "cookies", "json", "stream"] }
+md5 = "0.7"
+url = "2"
+urlencoding = "2"
+regex = "1"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+governor = "0.8"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+moka = { version = "0.12", features = ["future", "sync"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+raw-window-handle = "0.6"
+window-vibrancy = "0.6"
+symphonia = { version = "0.5", default-features = false, features = ["isomp4", "aac", "flac", "pcm", "mp3", "ogg"] }
+cpal = "0.15"
+rtrb = "0.3"
+rubato = "0.16"
+realfft = "3.4"
+biquad = "0.4"
+tokio-util = "0.7"
+souvlaki = "0.8"
+global-hotkey = "0.6"
+sysinfo = "0.33"
