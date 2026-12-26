@@ -341,26 +341,116 @@ export function App() {
     }
   };
 
+  const buildQueueWithExpandedMultiP = (
+    list: Track[],
+    targetIndex: number,
+    targetParts: TrackPart[],
+    selectedPartCid?: number,
+    cids?: number[],
+  ) => {
+    const playables: ReturnType<typeof trackToPlayable>[] = [];
+    let startIdx = 0;
+    let recordedStart = false;
+    list.forEach((t, i) => {
+      if (t.is_invalid) return;
+      if (i === targetIndex && targetParts.length > 0) {
+        const firstPartStart = playables.length;
+        targetParts.forEach((part) => {
+          if (selectedPartCid && selectedPartCid > 0 && part.cid === selectedPartCid) {
+            startIdx = playables.length;
+            recordedStart = true;
+          }
+          playables.push(trackToPlayable(t, part));
+        });
+        if (!recordedStart) {
+          startIdx = firstPartStart;
+          recordedStart = true;
+        }
+        return;
+      }
+      const p = trackToPlayable(t);
+      p.cid = cids?.[i] ?? 0;
+      if (i === targetIndex && !recordedStart) {
+        startIdx = playables.length;
+        recordedStart = true;
+      }
+      playables.push(p);
+    });
+    return { playables, startIdx };
+  };
+
+  const handlePlayPart = async (track: Track, part: TrackPart) => {
+    setPalette(track.palette);
+    setOptimisticBuffering(trackToPlayable(track, part));
+    publishTick(0, 0, 1);
+    try {
+      let parts = expandedParts[track.bvid];
+      if (!parts || parts.length === 0) {
+        const view = await ipcVideoGetParts(track.bvid);
+        parts = view.parts;
+        setExpandedParts((prev) => ({ ...prev, [track.bvid]: parts }));
+      }
+      const trackIdx = displayedTracks.findIndex((t) => t.bvid === track.bvid);
+      if (trackIdx >= 0) {
+        const { playables, startIdx } = buildQueueWithExpandedMultiP(
+          displayedTracks,
+          trackIdx,
+          parts,
+          part.cid,
+          displayedCids,
+        );
+        await ipcPlayerPlayQueue(playables, startIdx);
+      } else {
+        const playables = parts.map((p) => trackToPlayable(track, p));
+        const idx = Math.max(0, parts.findIndex((p) => p.cid === part.cid));
+        await ipcPlayerPlayQueue(playables, idx);
+      }
+    } catch (err) {
+      showError(err);
+    }
+  };
+
   const handlePlayFromList = async (list: Track[], index: number, cids?: number[]) => {
     const target = list[index];
     if (!target || target.is_invalid) return;
     setPalette(target.palette);
-    // Start streaming immediately with zero blocking UI round-trip; Rust resolves `cid` from SQLite cache or API lazily.
-    const playables: ReturnType<typeof trackToPlayable>[] = [];
-    let startIdx = 0;
-    list.forEach((t, i) => {
-      if (t.is_invalid) return;
-      const p = trackToPlayable(t);
-      p.cid = cids?.[i] ?? 0;
-      if (i === index) startIdx = playables.length;
-      playables.push(p);
-    });
-    const targetPlayable = playables[startIdx];
-    if (targetPlayable) {
-      setOptimisticBuffering(targetPlayable);
-      publishTick(0, 0, 1);
-    }
+
+    const optimistic = trackToPlayable(target);
+    optimistic.cid = cids?.[index] ?? 0;
+    setOptimisticBuffering(optimistic);
+    publishTick(0, 0, 1);
+
     try {
+      if (target.page_count > 1) {
+        let parts = expandedParts[target.bvid];
+        if (!parts || parts.length === 0) {
+          const view = await ipcVideoGetParts(target.bvid);
+          parts = view.parts;
+          setExpandedParts((prev) => ({ ...prev, [target.bvid]: parts }));
+        }
+        if (parts.length > 1) {
+          const { playables, startIdx } = buildQueueWithExpandedMultiP(
+            list,
+            index,
+            parts,
+            cids?.[index],
+            cids,
+          );
+          await ipcPlayerPlayQueue(playables, startIdx);
+          return;
+        }
+      }
+
+      // Start streaming immediately with zero blocking UI round-trip; Rust resolves `cid` from SQLite cache or API lazily.
+      const playables: ReturnType<typeof trackToPlayable>[] = [];
+      let startIdx = 0;
+      list.forEach((t, i) => {
+        if (t.is_invalid) return;
+        const p = trackToPlayable(t);
+        p.cid = cids?.[i] ?? 0;
+        if (i === index) startIdx = playables.length;
+        playables.push(p);
+      });
       await ipcPlayerPlayQueue(playables, startIdx);
     } catch (err) {
       showError(err);
@@ -924,6 +1014,8 @@ export function App() {
             <TrackTable
               tracks={displayedTracks}
               currentBvid={currentTrack?.bvid ?? null}
+              currentCid={currentTrack?.cid ?? null}
+              currentPartTitle={currentTrack?.part_title ?? null}
               playbackState={playbackState}
               favoritedIds={favoritedIds}
               expandedParts={expandedParts}
@@ -941,7 +1033,7 @@ export function App() {
                 });
               }}
               onPlayTrack={(_, i) => void handlePlayFromList(displayedTracks, i, displayedCids)}
-              onPlayPart={(t, p) => void resolveAndPlayTrack(t, p)}
+              onPlayPart={(t, p) => void handlePlayPart(t, p)}
               onToggleExpand={(t) => void handleToggleExpand(t)}
               onToggleFavorite={(t) => void handleToggleFavorite(t)}
               onFindAlternative={(t) => void handleSearchOrResolve(t.title)}

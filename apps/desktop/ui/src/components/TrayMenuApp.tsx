@@ -79,15 +79,21 @@ export function TrayMenuApp() {
     await ipcWindowHideTrayMenu();
   };
 
+  const primaryTitle = track ? track.part_title || track.title : "Sonora · 未在播放";
+  const secondaryMeta = track
+    ? track.part_title && track.part_title !== track.title
+      ? `${track.owner_name} · ${track.title}`
+      : track.owner_name
+    : "等待播放";
+
   return (
-    <div className="flex h-screen w-screen p-1.5">
+    <div className="flex h-screen w-screen overflow-hidden bg-transparent p-0">
       <div
-        className="flex h-full w-full flex-col justify-between overflow-hidden rounded-2xl border p-3 shadow-[0_20px_50px_rgba(0,0,0,0.45)]"
+        className="flex h-full w-full flex-col justify-between overflow-hidden rounded-2xl border p-3"
         style={{
           background: "var(--surface-modal)",
           borderColor: "var(--rim-inner)",
-          backdropFilter: "blur(var(--glass-blur)) saturate(180%)",
-          WebkitBackdropFilter: "blur(var(--glass-blur)) saturate(180%)",
+          boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.08)",
         }}
       >
         {/* Active track card */}
@@ -101,10 +107,10 @@ export function TrayMenuApp() {
           </div>
           <div className="min-w-0 flex-1">
             <div className="truncate text-xs font-semibold text-white/95">
-              {track ? track.title : "Sonora · 未在播放"}
+              {primaryTitle}
             </div>
             <div className="mt-0.5 truncate text-[10px] text-white/50">
-              {track ? track.owner_name : "等待播放"}
+              {secondaryMeta}
               {snap?.quality ? ` · ${snap.quality.codec_label}` : ""}
             </div>
           </div>

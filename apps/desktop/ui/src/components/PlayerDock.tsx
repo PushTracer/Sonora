@@ -226,13 +226,15 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
             onClick={() => currentTrack && setNowPlayingOpen(true)}
             className="block max-w-full truncate text-left text-sm font-medium text-white/95 hover:underline"
           >
-            {currentTrack ? currentTrack.title : "等待选择曲目"}
+            {currentTrack
+              ? currentTrack.part_title || currentTrack.title
+              : "等待选择曲目"}
           </button>
           <div className="mt-0.5 flex items-center gap-2 text-xs text-white/50">
             <span className="truncate">
               {currentTrack
-                ? currentTrack.part_title
-                  ? `${currentTrack.owner_name} · ${currentTrack.part_title}`
+                ? currentTrack.part_title && currentTrack.part_title !== currentTrack.title
+                  ? `${currentTrack.owner_name} · ${currentTrack.title}`
                   : currentTrack.owner_name
                 : "Sonora Rust Audio Engine"}
             </span>

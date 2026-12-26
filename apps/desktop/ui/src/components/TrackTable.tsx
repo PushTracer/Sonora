@@ -8,6 +8,7 @@ import {
   Heart,
   ListPlus,
   Loader2,
+  Pause,
   Play,
   Scissors,
   Search,
@@ -27,6 +28,8 @@ import { SPRING_SNAPPY } from "../lib/motion";
 interface TrackTableProps {
   tracks: Track[];
   currentBvid: string | null;
+  currentCid?: number | null;
+  currentPartTitle?: string | null;
   playbackState?: PlaybackState;
   favoritedIds: Set<number>;
   expandedParts: Record<string, TrackPart[]>;
@@ -79,6 +82,8 @@ interface FlatRow {
 export function TrackTable({
   tracks,
   currentBvid,
+  currentCid = null,
+  currentPartTitle = null,
   playbackState,
   favoritedIds,
   expandedParts,
@@ -141,6 +146,11 @@ export function TrackTable({
 
           if (row.kind === "part" && row.part) {
             const p = row.part;
+            const isCurrentPart =
+              currentBvid === row.track.bvid &&
+              Boolean(currentCid && currentCid > 0 && currentCid === p.cid);
+            const isPartBuffering = isCurrentPart && playbackState === "buffering";
+            const isPartPaused = isCurrentPart && playbackState === "paused";
             return (
               <div
                 key={row.key}
@@ -150,17 +160,57 @@ export function TrackTable({
                   transform: `translateY(${vRow.start}px)`,
                 }}
               >
-                <div className="ml-11 flex h-[36px] items-center gap-3 rounded-lg border border-white/[0.05] bg-white/[0.03] px-3 text-xs transition hover:bg-white/[0.08]">
-                  <span className="w-6 text-right text-[11px] text-white/35 tabular-nums">
+                <div
+                  className={`ml-11 flex h-[36px] items-center gap-3 rounded-lg border px-3 text-xs transition ${
+                    isCurrentPart
+                      ? "border-indigo-400/45 bg-indigo-500/20 shadow-sm"
+                      : "border-white/[0.05] bg-white/[0.03] hover:bg-white/[0.08]"
+                  }`}
+                  style={
+                    isCurrentPart
+                      ? { borderColor: "var(--accent-border)", background: "var(--accent-soft)" }
+                      : undefined
+                  }
+                >
+                  <span
+                    className={`w-6 text-right text-[11px] tabular-nums ${
+                      isCurrentPart ? "font-semibold text-indigo-200" : "text-white/35"
+                    }`}
+                  >
                     P{p.page_num}
                   </span>
                   <button
                     type="button"
                     onClick={() => onPlayPart(row.track, p)}
-                    className="flex flex-1 items-center gap-2 truncate text-left text-white/80 hover:text-white"
+                    className={`flex min-w-0 flex-1 items-center gap-2 truncate text-left ${
+                      isCurrentPart ? "font-medium text-white" : "text-white/80 hover:text-white"
+                    }`}
                   >
-                    <Play size={11} strokeWidth={2} className="shrink-0 text-indigo-300" />
+                    {isPartBuffering ? (
+                      <Loader2 size={12} className="shrink-0 animate-spin text-indigo-300" />
+                    ) : isPartPaused ? (
+                      <Pause size={11} strokeWidth={2.2} className="shrink-0 text-indigo-300" />
+                    ) : isCurrentPart ? (
+                      <Sparkles size={11} strokeWidth={2} className="shrink-0 text-indigo-300" />
+                    ) : (
+                      <Play size={11} strokeWidth={2} className="shrink-0 text-indigo-300" />
+                    )}
                     <span className="truncate">{p.part_title || `分 P ${p.page_num}`}</span>
+                    {isPartBuffering && (
+                      <span className="shrink-0 rounded bg-indigo-500/30 px-1.5 py-0.5 text-[9.5px] font-medium text-indigo-100">
+                        缓冲中
+                      </span>
+                    )}
+                    {isCurrentPart && !isPartBuffering && !isPartPaused && (
+                      <span className="shrink-0 rounded bg-indigo-500/30 px-1.5 py-0.5 text-[9.5px] font-medium text-indigo-100">
+                        正在播放
+                      </span>
+                    )}
+                    {isPartPaused && (
+                      <span className="shrink-0 rounded bg-white/15 px-1.5 py-0.5 text-[9.5px] font-medium text-white/85">
+                        已暂停
+                      </span>
+                    )}
                   </button>
                   <button
                     type="button"
@@ -295,9 +345,16 @@ export function TrackTable({
                       </span>
                     )}
                   </div>
-                  <div className="mt-0.5 truncate text-[11px] text-white/48">
-                    {track.owner_name}
-                    {track.page_count > 1 && ` · ${track.page_count}P 合集`}
+                  <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-white/48">
+                    <span className="truncate">
+                      {track.owner_name}
+                      {track.page_count > 1 && ` · ${track.page_count}P 合集`}
+                    </span>
+                    {isCurrent && track.page_count > 1 && currentPartTitle && (
+                      <span className="shrink-0 rounded bg-indigo-500/20 px-1.5 py-0.5 text-[9.5px] text-indigo-200">
+                        当前 · {currentPartTitle}
+                      </span>
+                    )}
                   </div>
                 </button>
 

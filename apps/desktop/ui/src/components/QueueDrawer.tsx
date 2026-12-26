@@ -56,10 +56,13 @@ export function QueueDrawer() {
                       {active ? <Play size={11} className="mx-auto text-indigo-300" /> : idx + 1}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium">{item.title}</div>
+                      <div className="truncate font-medium">
+                        {item.part_title || item.title}
+                      </div>
                       <div className="truncate text-[10px] text-white/45">
-                        {item.owner_name}
-                        {item.part_title ? ` · ${item.part_title}` : ""}
+                        {item.part_title && item.part_title !== item.title
+                          ? `${item.owner_name} · ${item.title}`
+                          : item.owner_name}
                       </div>
                     </div>
                   </button>

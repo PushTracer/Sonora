@@ -1145,7 +1145,7 @@ pub async fn perf_monitor_set_open(
             .min_inner_size(260.0, 224.0)
             .decorations(false)
             .transparent(true)
-            .background_color(Color(16, 18, 28, 0))
+            .background_color(Color(0, 0, 0, 0))
             .shadow(false)
             .always_on_top(true)
             .resizable(true)

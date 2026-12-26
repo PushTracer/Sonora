@@ -118,7 +118,7 @@ export function PerfMonitorApp() {
   return (
     <div
       onMouseDown={handleDragStart}
-      className="relative flex h-screen w-screen cursor-grab select-none p-1.5 active:cursor-grabbing"
+      className="relative flex h-screen w-screen cursor-grab select-none overflow-hidden bg-transparent p-0 active:cursor-grabbing"
     >
       {/* 8-direction frameless resize hit zones */}
       <div
@@ -149,7 +149,7 @@ export function PerfMonitorApp() {
       <div
         data-resize-handle="true"
         onMouseDown={handleResizeStart("NorthEast")}
-        className="absolute right-0 top-0 z-30 h-3 w-3 cursor-nesw-resize"
+        className="absolute right-0 top-0 z-30 h-2.5 w-2.5 cursor-nesw-resize"
       />
       <div
         data-resize-handle="true"
@@ -163,12 +163,11 @@ export function PerfMonitorApp() {
       />
 
       <div
-        className="relative flex h-full w-full flex-col overflow-hidden rounded-2xl border p-3 shadow-[0_18px_48px_rgba(0,0,0,0.45)]"
+        className="relative flex h-full w-full flex-col overflow-hidden rounded-2xl border p-3"
         style={{
           background: "var(--surface-modal)",
           borderColor: "var(--rim-inner)",
-          backdropFilter: "blur(var(--glass-blur)) saturate(175%)",
-          WebkitBackdropFilter: "blur(var(--glass-blur)) saturate(175%)",
+          boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.08)",
         }}
       >
         {/* Header */}

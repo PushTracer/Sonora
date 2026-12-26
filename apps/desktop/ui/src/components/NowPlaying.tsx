@@ -266,11 +266,12 @@ export function NowPlaying() {
 
               <div className="mt-7 w-full text-center">
                 <h2 className="truncate text-2xl font-bold tracking-tight text-white">
-                  {track.title}
+                  {track.part_title || track.title}
                 </h2>
                 <p className="mt-1 truncate text-sm text-white/60">
-                  {track.owner_name}
-                  {track.part_title ? ` · ${track.part_title}` : ""}
+                  {track.part_title && track.part_title !== track.title
+                    ? `${track.owner_name} · ${track.title}`
+                    : track.owner_name}
                 </p>
               </div>
 

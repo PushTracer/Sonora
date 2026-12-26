@@ -1194,11 +1194,26 @@ fn decode_worker_loop(
                 pending_cursor = 0;
                 if let Some(next_track) = queue.advance_next(false) {
                     shared.publish_queue(queue.snapshot());
-                    let next_prep = preloaded
+                    let preloaded_hit = preloaded
                         .take()
-                        .filter(|p| p.track.bvid == next_track.bvid && p.track.cid == next_track.cid)
-                        .map(Ok)
-                        .unwrap_or_else(|| prepare_track(&shared, next_track, quality_pref));
+                        .filter(|p| p.track.bvid == next_track.bvid && p.track.cid == next_track.cid);
+                    let next_prep = match preloaded_hit {
+                        Some(p) => Ok(p),
+                        None => {
+                            // Stop realtime callback before network fetch so underrun_count doesn't spike.
+                            if let Some(ref flags) = rt_flags {
+                                flags.is_playing.store(false, Ordering::Relaxed);
+                            }
+                            playback_state = PlaybackState::Buffering;
+                            shared.publish_state(make_buffering_snapshot(
+                                &next_track,
+                                0,
+                                settings.volume,
+                                muted,
+                            ));
+                            prepare_track(&shared, next_track, quality_pref)
+                        }
+                    };
                     match next_prep {
                         Ok(prep) => {
                             current = start_prepared(
@@ -1304,11 +1319,26 @@ fn decode_worker_loop(
                     if reached_eof {
                         if let Some(next_track) = queue.advance_next(false) {
                             shared.publish_queue(queue.snapshot());
-                            let next_prep = preloaded
+                            let preloaded_hit = preloaded
                                 .take()
-                                .filter(|p| p.track.bvid == next_track.bvid && p.track.cid == next_track.cid)
-                                .map(Ok)
-                                .unwrap_or_else(|| prepare_track(&shared, next_track, quality_pref));
+                                .filter(|p| p.track.bvid == next_track.bvid && p.track.cid == next_track.cid);
+                            let next_prep = match preloaded_hit {
+                                Some(p) => Ok(p),
+                                None => {
+                                    // Stop realtime callback before network fetch so underrun_count doesn't spike.
+                                    if let Some(ref flags) = rt_flags {
+                                        flags.is_playing.store(false, Ordering::Relaxed);
+                                    }
+                                    playback_state = PlaybackState::Buffering;
+                                    shared.publish_state(make_buffering_snapshot(
+                                        &next_track,
+                                        0,
+                                        settings.volume,
+                                        muted,
+                                    ));
+                                    prepare_track(&shared, next_track, quality_pref)
+                                }
+                            };
                             match next_prep {
                                 Ok(prep) => {
                                     current = start_prepared(
