@@ -7,13 +7,17 @@ import {
   ChevronRight,
   Heart,
   ListPlus,
+  ListStart,
   Loader2,
   Pause,
+  Pencil,
   Play,
+  Replace,
   Scissors,
   Search,
   Sparkles,
   Square,
+  Tag,
   Trash2,
 } from "lucide-react";
 import {
@@ -25,13 +29,25 @@ import {
 } from "../lib/ipc";
 import { SPRING_SNAPPY } from "../lib/motion";
 
+export interface TrackRowMeta {
+  itemId?: string;
+  customTitle?: string | null;
+  customArtist?: string | null;
+  customAlbum?: string | null;
+  customCoverHash?: string | null;
+  tags?: string[];
+}
+
 interface TrackTableProps {
   tracks: Track[];
+  rowMeta?: Array<TrackRowMeta | undefined>;
   currentBvid: string | null;
   currentCid?: number | null;
   currentPartTitle?: string | null;
   playbackState?: PlaybackState;
-  favoritedIds: Set<number>;
+  localFavoritedBvids: Set<string>;
+  remoteFavoritedBvids?: Set<string>;
+  syncRemoteOnHeart?: boolean;
   expandedParts: Record<string, TrackPart[]>;
   clippedBvids?: Set<string>;
   selectionMode?: boolean;
@@ -40,10 +56,13 @@ interface TrackTableProps {
   onPlayTrack: (track: Track, index: number) => void;
   onPlayPart: (track: Track, part: TrackPart) => void;
   onToggleExpand: (track: Track) => void;
-  onToggleFavorite: (track: Track) => void;
+  onToggleFavorite: (track: Track, trackIndex?: number) => void;
   onFindAlternative: (track: Track) => void;
-  onAddPartToPlaylist: (track: Track, part?: TrackPart) => void;
-  onEditClip?: (track: Track, cid?: number) => void;
+  onReplaceInvalid?: (track: Track, trackIndex?: number) => void;
+  onAddPartToPlaylist: (track: Track, part?: TrackPart, trackIndex?: number) => void;
+  onPlayNext?: (track: Track, part?: TrackPart, trackIndex?: number) => void;
+  onEditMetadata?: (trackIndex: number) => void;
+  onEditClip?: (track: Track, cid?: number, trackIndex?: number) => void;
   onRemoveItem?: (index: number) => void;
 }
 
@@ -81,11 +100,14 @@ interface FlatRow {
  */
 export function TrackTable({
   tracks,
+  rowMeta,
   currentBvid,
   currentCid = null,
   currentPartTitle = null,
   playbackState,
-  favoritedIds,
+  localFavoritedBvids,
+  remoteFavoritedBvids,
+  syncRemoteOnHeart = false,
   expandedParts,
   clippedBvids,
   selectionMode = false,
@@ -96,7 +118,10 @@ export function TrackTable({
   onToggleExpand,
   onToggleFavorite,
   onFindAlternative,
+  onReplaceInvalid,
   onAddPartToPlaylist,
+  onPlayNext,
+  onEditMetadata,
   onEditClip,
   onRemoveItem,
 }: TrackTableProps) {
@@ -212,6 +237,16 @@ export function TrackTable({
                       </span>
                     )}
                   </button>
+                  {onPlayNext && (
+                    <button
+                      type="button"
+                      onClick={() => onPlayNext(row.track, p)}
+                      className="rounded p-1 text-white/40 transition hover:bg-white/10 hover:text-indigo-200"
+                      title="下一首播放"
+                    >
+                      <ListStart size={13} strokeWidth={1.75} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onEditClip?.(row.track, p.cid)}
@@ -239,11 +274,17 @@ export function TrackTable({
           const { track, trackIndex } = row;
           const isCurrent = currentBvid === track.bvid;
           const isBuffering = isCurrent && playbackState === "buffering";
-          const isFav = favoritedIds.has(track.aid);
+          const isLocalFav = localFavoritedBvids.has(track.bvid);
+          const isRemoteFav = Boolean(remoteFavoritedBvids?.has(track.bvid));
           const isExpanded = Boolean(expandedParts[track.bvid]);
           const isClipped = Boolean(clippedBvids?.has(track.bvid));
           const isSelected = Boolean(selectedIndices?.has(trackIndex));
-          const cover = sonoraCoverUrl(track.cover_hash, 256);
+          const meta = rowMeta?.[trackIndex];
+          const displayTitle = meta?.customTitle?.trim() || track.title;
+          const displayArtist = meta?.customArtist?.trim() || track.owner_name;
+          const displayAlbum = meta?.customAlbum?.trim() || null;
+          const displayTags = meta?.tags ?? [];
+          const cover = sonoraCoverUrl(meta?.customCoverHash || track.cover_hash, 256);
 
           return (
             <div
@@ -326,7 +367,7 @@ export function TrackTable({
                   className="min-w-0 flex-1 text-left"
                 >
                   <div className="truncate text-[13px] font-medium text-white/94">
-                    {track.title}
+                    {displayTitle}
                     {isBuffering && (
                       <span className="ml-2 inline-flex items-center gap-1 rounded bg-indigo-500/25 px-1.5 py-0.5 text-[10px] text-indigo-200">
                         <Loader2 size={9} className="animate-spin" />
@@ -347,9 +388,24 @@ export function TrackTable({
                   </div>
                   <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-white/48">
                     <span className="truncate">
-                      {track.owner_name}
+                      {displayArtist}
+                      {displayAlbum && ` · 《${displayAlbum}》`}
                       {track.page_count > 1 && ` · ${track.page_count}P 合集`}
                     </span>
+                    {displayTags.slice(0, 3).map((tag) => (
+                      <span
+                        key={tag}
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-white/10 px-1.5 py-0.2 text-[9.5px] text-white/75"
+                      >
+                        <Tag size={8} />
+                        {tag}
+                      </span>
+                    ))}
+                    {displayTags.length > 3 && (
+                      <span className="shrink-0 text-[9.5px] text-white/45">
+                        +{displayTags.length - 3}
+                      </span>
+                    )}
                     {isCurrent && track.page_count > 1 && currentPartTitle && (
                       <span className="shrink-0 rounded bg-indigo-500/20 px-1.5 py-0.5 text-[9.5px] text-indigo-200">
                         当前 · {currentPartTitle}
@@ -359,14 +415,27 @@ export function TrackTable({
                 </button>
 
                 {track.is_invalid ? (
-                  <button
-                    type="button"
-                    onClick={() => onFindAlternative(track)}
-                    className="inline-flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[11px] text-amber-200 transition hover:bg-amber-400/20"
-                  >
-                    <Search size={11} strokeWidth={1.75} />
-                    搜索替代源
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {onReplaceInvalid && (
+                      <button
+                        type="button"
+                        onClick={() => onReplaceInvalid(track, trackIndex)}
+                        className="inline-flex items-center gap-1 rounded-full border border-indigo-400/35 bg-indigo-500/20 px-2.5 py-1 text-[11px] text-indigo-100 transition hover:bg-indigo-500/35"
+                        title="替换为新视频并保留剪辑与歌词"
+                      >
+                        <Replace size={11} strokeWidth={1.75} />
+                        替换视频
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onFindAlternative(track)}
+                      className="inline-flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[11px] text-amber-200 transition hover:bg-amber-400/20"
+                    >
+                      <Search size={11} strokeWidth={1.75} />
+                      搜索替代源
+                    </button>
+                  </div>
                 ) : (
                   <div className="flex items-center gap-1">
                     {track.page_count > 1 && (
@@ -389,20 +458,61 @@ export function TrackTable({
                       onClick={() => {
                         setBurstId(track.bvid);
                         window.setTimeout(() => setBurstId(null), 350);
-                        onToggleFavorite(track);
+                        onToggleFavorite(track, trackIndex);
                       }}
-                      className={`rounded-lg p-1.5 transition hover:bg-white/10 ${
-                        isFav ? "text-rose-400" : "text-white/35 opacity-0 group-hover:opacity-100 hover:text-rose-300"
+                      className={`relative rounded-lg p-1.5 transition hover:bg-white/10 ${
+                        isLocalFav
+                          ? "text-rose-400"
+                          : isRemoteFav
+                            ? "text-sky-300"
+                            : "text-white/35 opacity-0 group-hover:opacity-100 hover:text-rose-300"
                       }`}
-                      title="同步收藏至 B 站默认夹"
+                      title={
+                        isLocalFav && isRemoteFav
+                          ? "已本地收藏且已同步至 B 站默认夹（点击取消）"
+                          : isLocalFav
+                            ? syncRemoteOnHeart
+                              ? "已本地收藏（当前开启同步写入 B 站默认夹）"
+                              : "已本地收藏（仅本地，未改动 B 站收藏夹）"
+                            : isRemoteFav
+                              ? "已在 B 站默认收藏夹中（点击加入本地收藏）"
+                              : syncRemoteOnHeart
+                                ? "本地收藏并写入 B 站默认收藏夹"
+                                : "本地收藏（仅本地保存）"
+                      }
                     >
-                      <Heart size={14} strokeWidth={1.75} fill={isFav ? "currentColor" : "none"} />
+                      <Heart size={14} strokeWidth={1.75} fill={isLocalFav ? "currentColor" : "none"} />
+                      {isRemoteFav && (
+                        <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-sky-400" />
+                      )}
                     </motion.button>
+
+                    {onPlayNext && (
+                      <button
+                        type="button"
+                        onClick={() => onPlayNext(track, undefined, trackIndex)}
+                        className="rounded-lg p-1.5 text-white/35 opacity-0 transition group-hover:opacity-100 hover:bg-white/10 hover:text-indigo-200"
+                        title="下一首播放"
+                      >
+                        <ListStart size={14} strokeWidth={1.75} />
+                      </button>
+                    )}
+
+                    {onEditMetadata && (
+                      <button
+                        type="button"
+                        onClick={() => onEditMetadata(trackIndex)}
+                        className="rounded-lg p-1.5 text-white/35 opacity-0 transition group-hover:opacity-100 hover:bg-white/10 hover:text-sky-200"
+                        title="编辑曲名、歌手、专辑、封面与标签"
+                      >
+                        <Pencil size={13} strokeWidth={1.75} />
+                      </button>
+                    )}
 
                     {onEditClip && (
                       <button
                         type="button"
-                        onClick={() => onEditClip(track)}
+                        onClick={() => onEditClip(track, undefined, trackIndex)}
                         className={`rounded-lg p-1.5 transition hover:bg-white/10 ${
                           isClipped
                             ? "text-indigo-300"
@@ -416,7 +526,7 @@ export function TrackTable({
 
                     <button
                       type="button"
-                      onClick={() => onAddPartToPlaylist(track)}
+                      onClick={() => onAddPartToPlaylist(track, undefined, trackIndex)}
                       className="rounded-lg p-1.5 text-white/35 opacity-0 transition group-hover:opacity-100 hover:bg-white/10 hover:text-white"
                       title="加入曲库"
                     >

@@ -63,6 +63,47 @@ impl ArtworkService {
         std::fs::read(path).ok()
     }
 
+    /// Stores a user-uploaded custom cover image (PNG/JPEG/WebP/GIF) as 256px & 800px WebP
+    /// in the non-evicted custom covers directory, returning `("c_<md5>", palette)` (L07).
+    pub async fn store_custom_cover_bytes(
+        &self,
+        raw: Vec<u8>,
+    ) -> Result<(String, ColorPalette), SonoraError> {
+        const MAX_COVER_BYTES: usize = 12 * 1024 * 1024;
+        if raw.is_empty() {
+            return Err(SonoraError::InvalidInput("封面图片内容为空".into()));
+        }
+        if raw.len() > MAX_COVER_BYTES {
+            return Err(SonoraError::InvalidInput(
+                "自定义封面文件不能超过 12 MB".into(),
+            ));
+        }
+
+        let hash = format!("c_{:x}", md5::compute(&raw));
+        let cache = self.cache.clone();
+        let hash_clone = hash.clone();
+
+        let (b256, b800, palette) = tokio::task::spawn_blocking(
+            move || -> Result<(Vec<u8>, Vec<u8>, ColorPalette), SonoraError> {
+                let img = image::load_from_memory(&raw)
+                    .map_err(|e| SonoraError::InvalidInput(format!("无法识别图片格式: {e}")))?;
+                let palette = extract_palette_oklch(&img);
+                let b256 = encode_webp_thumb(&img, CoverSize::Thumb256.max_px())?;
+                let b800 = encode_webp_thumb(&img, CoverSize::Large800.max_px())?;
+
+                write_atomic(&cache.cover_path(&hash_clone, CoverSize::Thumb256), &b256)?;
+                write_atomic(&cache.cover_path(&hash_clone, CoverSize::Large800), &b800)?;
+                Ok((b256, b800, palette))
+            },
+        )
+        .await
+        .map_err(|e| SonoraError::Internal(format!("custom cover worker failed: {e}")))??;
+
+        self.hot.insert(format!("{hash}_256"), b256).await;
+        self.hot.insert(format!("{hash}_800"), b800).await;
+        Ok((hash, palette))
+    }
+
     /// Downloads cover with Bilibili Referer, caches both 256px and 800px WebP thumbnails,
     /// and returns `(hash, webp_bytes, optional_oklch_palette)`.
     pub async fn fetch_or_get_cover(

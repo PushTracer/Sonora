@@ -1,14 +1,30 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
-import { Clock, FileUp, Minus, PencilLine, Plus, RefreshCw, Search, X } from "lucide-react";
+import {
+  Check,
+  Clock,
+  FileUp,
+  History,
+  Minus,
+  PencilLine,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  X,
+} from "lucide-react";
 import {
   ipcLyricsGet,
   ipcLyricsImportLrc,
+  ipcLyricsListRevisions,
+  ipcLyricsPreviewRefresh,
+  ipcLyricsRestoreRevision,
   ipcLyricsSearchCandidates,
   ipcLyricsSelectCandidate,
   ipcLyricsSetOffset,
   ipcPlayerSeek,
   type LyricsCandidate,
+  type LyricsRevision,
   type PlayableTrack,
 } from "../lib/ipc";
 import { latestSpectrum, latestTick, subscribeLiveSpectrum, subscribeLiveTick } from "../lib/liveBus";
@@ -44,6 +60,19 @@ function sourceLabel(src: string): string {
       return "来源: 网易云歌词";
     default:
       return "暂无歌词（可手动输入）";
+  }
+}
+
+function fmtRevTime(unixSec: number): string {
+  try {
+    return new Date(unixSec * 1000).toLocaleString("zh-CN", {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return String(unixSec);
   }
 }
 
@@ -87,6 +116,31 @@ function parseLrcClient(raw: string): ParsedLyricLine[] {
     }
   }
   return Array.from(map.values()).sort((a, b) => a.timeMs - b.timeMs);
+}
+
+async function decodeLyricsFile(file: File): Promise<{ text: string; warning?: string }> {
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  // Check for NUL bytes (binary file)
+  for (let i = 0; i < Math.min(bytes.length, 4096); i++) {
+    if (bytes[i] === 0) {
+      throw new Error("检测到二进制数据，请选择 UTF-8 或文本格式的 .lrc / .txt 歌词文件");
+    }
+  }
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return { text };
+  } catch {
+    try {
+      const text = new TextDecoder("gb18030", { fatal: false }).decode(bytes);
+      return {
+        text,
+        warning: "原文件非 UTF-8 编码，已按 GB18030 尝试解码，如出现乱码请转为 UTF-8 后重试",
+      };
+    } catch {
+      throw new Error("文件编码无法识别，请将歌词保存为 UTF-8 编码后重新导入");
+    }
+  }
 }
 
 export function SpectrumCanvas({ active, accentColor }: { active: boolean; accentColor?: string }) {
@@ -145,11 +199,19 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
   const [activeIdx, setActiveIdx] = useState(0);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [manualPaused, setManualPaused] = useState(false);
+  const [inlineNotice, setInlineNotice] = useState<string | null>(null);
 
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerTitle, setPickerTitle] = useState("搜索并切换歌词");
   const [searchQ, setSearchQ] = useState(track.title);
   const [candidates, setCandidates] = useState<LyricsCandidate[]>([]);
+  const [previewCand, setPreviewCand] = useState<LyricsCandidate | null>(null);
   const [searching, setSearching] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
+
+  const [revisionsOpen, setRevisionsOpen] = useState(false);
+  const [revisions, setRevisions] = useState<LyricsRevision[]>([]);
+  const [loadingRevs, setLoadingRevs] = useState(false);
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [draftText, setDraftText] = useState("");
@@ -161,39 +223,44 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
   const idleTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const fetchLyrics = (forceRefresh = false) => {
-    setSource("loading");
-    setActiveIdx(0);
-    return ipcLyricsGet(track.bvid, track.cid, track.title, track.owner_name, forceRefresh)
-      .then((entry) => {
-        setContent(entry.content);
-        setSource(entry.source);
-        setOffsetMs(entry.offset_ms);
-      })
-      .catch(() => {
-        setSource("none");
-      });
+  // Request sequence & track identity guards prevent stale async responses from clobbering newer edits or switched tracks.
+  const activeTrackKeyRef = useRef(trackKey);
+  activeTrackKeyRef.current = trackKey;
+  const loadSeqRef = useRef(0);
+  const searchSeqRef = useRef(0);
+
+  const flashNotice = (msg: string) => {
+    setInlineNotice(msg);
+    window.setTimeout(() => {
+      setInlineNotice((cur) => (cur === msg ? null : cur));
+    }, 4000);
   };
 
   useEffect(() => {
-    let cancelled = false;
+    const seq = ++loadSeqRef.current;
+    searchSeqRef.current++;
     setSource("loading");
     setContent("");
+    setOffsetMs(0);
     setActiveIdx(0);
+    setInlineNotice(null);
+    setPickerOpen(false);
+    setPreviewCand(null);
+    setRevisionsOpen(false);
+    setEditorOpen(false);
+
     ipcLyricsGet(track.bvid, track.cid, track.title, track.owner_name, false)
       .then((entry) => {
-        if (cancelled) return;
+        if (loadSeqRef.current !== seq || activeTrackKeyRef.current !== trackKey) return;
         setContent(entry.content);
         setSource(entry.source);
         setOffsetMs(entry.offset_ms);
       })
       .catch(() => {
-        if (!cancelled) setSource("none");
+        if (loadSeqRef.current !== seq || activeTrackKeyRef.current !== trackKey) return;
+        setSource("none");
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [track.bvid, track.cid, track.title, track.owner_name]);
+  }, [trackKey, track.bvid, track.cid, track.title, track.owner_name]);
 
   const lines = useMemo(() => parseLrcClient(content), [content]);
   const linesRef = useRef(lines);
@@ -236,39 +303,145 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
   };
 
   const adjustOffset = (delta: number) => {
+    const key = trackKey;
     const next = offsetMs + delta;
     setOffsetMs(next);
-    void ipcLyricsSetOffset(trackKey, next);
+    void ipcLyricsSetOffset(key, next).catch(() => {
+      if (activeTrackKeyRef.current === key) {
+        setOffsetMs((cur) => cur - delta);
+        flashNotice("保存歌词偏移失败");
+      }
+    });
+  };
+
+  // P02: Preview-only refresh — NEVER overwrites existing lyrics or offset unless user explicitly adopts a candidate.
+  const handlePreviewRefresh = async () => {
+    const seq = ++searchSeqRef.current;
+    const key = trackKey;
+    setRechecking(true);
+    setInlineNotice(null);
+    try {
+      const list = await ipcLyricsPreviewRefresh(
+        track.bvid,
+        track.cid,
+        track.title,
+        track.owner_name,
+      );
+      if (searchSeqRef.current !== seq || activeTrackKeyRef.current !== key) return;
+      if (list.length === 0) {
+        flashNotice("未检出新字幕或在线歌词，已保留当前歌词与偏移");
+        return;
+      }
+      setCandidates(list);
+      setPreviewCand(list[0]);
+      setPickerTitle("重检结果预览（采用后才替换当前歌词）");
+      setSearchQ(track.title);
+      setPickerOpen(true);
+    } catch {
+      if (searchSeqRef.current !== seq || activeTrackKeyRef.current !== key) return;
+      flashNotice("网络异常或重检失败，已保留当前歌词与偏移");
+    } finally {
+      if (searchSeqRef.current === seq && activeTrackKeyRef.current === key) {
+        setRechecking(false);
+      }
+    }
   };
 
   const handleSearchCandidates = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!searchQ.trim()) return;
+    const seq = ++searchSeqRef.current;
+    const key = trackKey;
     setSearching(true);
     try {
       const list = await ipcLyricsSearchCandidates(searchQ.trim(), track.owner_name);
+      if (searchSeqRef.current !== seq || activeTrackKeyRef.current !== key) return;
       setCandidates(list);
+      setPreviewCand(list[0] ?? null);
+      if (list.length === 0) {
+        flashNotice("未找到匹配歌词候选");
+      }
+    } catch {
+      if (searchSeqRef.current === seq && activeTrackKeyRef.current === key) {
+        flashNotice("搜索歌词失败，请稍后重试");
+      }
     } finally {
-      setSearching(false);
+      if (searchSeqRef.current === seq && activeTrackKeyRef.current === key) {
+        setSearching(false);
+      }
     }
   };
 
   const handleSelectCandidate = async (cand: LyricsCandidate) => {
-    const entry = await ipcLyricsSelectCandidate(trackKey, cand);
-    setContent(entry.content);
-    setSource(entry.source);
-    setOffsetMs(entry.offset_ms);
-    setPickerOpen(false);
+    const key = trackKey;
+    loadSeqRef.current++;
+    try {
+      const entry = await ipcLyricsSelectCandidate(key, cand);
+      if (activeTrackKeyRef.current !== key) return;
+      setContent(entry.content);
+      setSource(entry.source);
+      setOffsetMs(entry.offset_ms);
+      setPickerOpen(false);
+      setPreviewCand(null);
+      flashNotice("已切换歌词，原版本已自动归档至历史记录");
+    } catch (err) {
+      flashNotice(err instanceof Error ? err.message : "应用候选歌词失败");
+    }
+  };
+
+  const handleOpenRevisions = async () => {
+    const key = trackKey;
+    setRevisionsOpen(true);
+    setLoadingRevs(true);
+    try {
+      const list = await ipcLyricsListRevisions(key);
+      if (activeTrackKeyRef.current === key) {
+        setRevisions(list);
+      }
+    } catch {
+      if (activeTrackKeyRef.current === key) {
+        flashNotice("读取歌词历史版本失败");
+      }
+    } finally {
+      if (activeTrackKeyRef.current === key) {
+        setLoadingRevs(false);
+      }
+    }
+  };
+
+  const handleRestoreRevision = async (rev: LyricsRevision) => {
+    const key = trackKey;
+    loadSeqRef.current++;
+    try {
+      const entry = await ipcLyricsRestoreRevision(key, rev.id);
+      if (activeTrackKeyRef.current !== key) return;
+      setContent(entry.content);
+      setSource(entry.source);
+      setOffsetMs(entry.offset_ms);
+      setRevisionsOpen(false);
+      flashNotice("已恢复所选历史版本与偏移");
+    } catch {
+      flashNotice("恢复历史版本失败");
+    }
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
-    const text = await file.text();
-    const entry = await ipcLyricsImportLrc(trackKey, text);
-    setContent(entry.content);
-    setSource(entry.source);
-    setOffsetMs(0);
+    const key = trackKey;
+    loadSeqRef.current++;
+    try {
+      const { text, warning } = await decodeLyricsFile(file);
+      const entry = await ipcLyricsImportLrc(key, text, `导入文件: ${file.name}`);
+      if (activeTrackKeyRef.current !== key) return;
+      setContent(entry.content);
+      setSource(entry.source);
+      setOffsetMs(entry.offset_ms);
+      flashNotice(warning ?? `已导入歌词文件「${file.name}」`);
+    } catch (err) {
+      flashNotice(err instanceof Error ? err.message : "导入歌词文件失败");
+    }
   };
 
   const handleInsertTimestamp = () => {
@@ -290,15 +463,23 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
   };
 
   const handleSaveEditor = async () => {
+    const key = trackKey;
+    loadSeqRef.current++;
     setSavingDraft(true);
     try {
-      const entry = await ipcLyricsImportLrc(trackKey, draftText);
+      const entry = await ipcLyricsImportLrc(key, draftText, "手动编辑");
+      if (activeTrackKeyRef.current !== key) return;
       setContent(entry.content);
       setSource(entry.source);
-      setOffsetMs(0);
+      setOffsetMs(entry.offset_ms);
       setEditorOpen(false);
+      flashNotice("已保存自定义歌词并保留偏移设置");
+    } catch (err) {
+      flashNotice(err instanceof Error ? err.message : "保存歌词失败");
     } finally {
-      setSavingDraft(false);
+      if (activeTrackKeyRef.current === key) {
+        setSavingDraft(false);
+      }
     }
   };
 
@@ -308,7 +489,7 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
       <div className="group/toolbar absolute inset-x-0 top-0 z-10 flex min-h-[48px] flex-wrap items-center justify-between gap-2 pl-9 pr-4 pt-1 text-[11px] text-white/55">
         <div
           className={`flex w-full flex-wrap items-center justify-between gap-2 transition-opacity duration-200 ${
-            editorOpen || pickerOpen
+            editorOpen || pickerOpen || revisionsOpen || inlineNotice
               ? "opacity-100"
               : "opacity-0 group-hover/toolbar:opacity-100 focus-within:opacity-100"
           }`}
@@ -328,12 +509,13 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
             )}
             <button
               type="button"
-              onClick={() => void fetchLyrics(true)}
-              className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-black/35 px-2.5 py-1 text-white/75 backdrop-blur-md transition hover:bg-white/15 hover:text-white"
-              title="重新检查 B 站视频字幕与在线歌词"
+              disabled={rechecking}
+              onClick={() => void handlePreviewRefresh()}
+              className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-black/35 px-2.5 py-1 text-white/75 backdrop-blur-md transition hover:bg-white/15 hover:text-white disabled:opacity-50"
+              title="重新检查 B 站视频字幕与在线歌词（先预览，不直接覆盖）"
             >
-              <RefreshCw size={11} />
-              重检字幕
+              <RefreshCw size={11} className={rechecking ? "animate-spin" : ""} />
+              {rechecking ? "重检中…" : "重检字幕"}
             </button>
             <button
               type="button"
@@ -349,7 +531,9 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
             <button
               type="button"
               onClick={() => {
+                setPickerTitle("搜索并切换歌词");
                 setSearchQ(track.title);
+                setPreviewCand(null);
                 setPickerOpen(true);
               }}
               className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-black/35 px-2.5 py-1 text-white/75 backdrop-blur-md transition hover:bg-white/15 hover:text-white"
@@ -365,9 +549,23 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
               <FileUp size={11} />
               导入 LRC
             </button>
+            <button
+              type="button"
+              onClick={() => void handleOpenRevisions()}
+              className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-black/35 px-2.5 py-1 text-white/75 backdrop-blur-md transition hover:bg-white/15 hover:text-white"
+              title="查看并恢复歌词历史版本"
+            >
+              <History size={11} />
+              历史版本
+            </button>
             <input ref={fileInputRef} type="file" accept=".lrc,.txt" className="hidden" onChange={(e) => void handleImportFile(e)} />
           </div>
         </div>
+        {inlineNotice && (
+          <div className="w-full rounded-xl border border-indigo-400/30 bg-black/65 px-3 py-1.5 text-[11px] text-indigo-100 backdrop-blur-md">
+            {inlineNotice}
+          </div>
+        )}
       </div>
 
       {/* Synced lyrics / Plain lyrics / Minimal spectrum fallback */}
@@ -465,7 +663,7 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
             <div>
               <h3 className="text-sm font-semibold text-white">编辑 / 输入歌词</h3>
               <p className="text-[11px] text-white/45">
-                支持直接粘贴纯文本歌词，或使用 [00:12.50] 时间轴格式实现滚动同步
+                支持直接粘贴纯文本歌词，或使用 [00:12.50] 时间轴格式；保存时自动保留当前偏移与历史记录
               </p>
             </div>
             <button
@@ -515,17 +713,20 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
         </div>
       )}
 
-      {/* Candidate picker drawer */}
+      {/* Candidate picker & refresh preview drawer */}
       {pickerOpen && (
         <div
           className="glass-dock absolute inset-0 z-20 flex flex-col rounded-2xl p-4"
           style={{ background: "rgba(18, 20, 28, 0.94)" }}
         >
           <div className="mb-3 flex items-center justify-between">
-            <span className="text-sm font-semibold text-white">搜索并切换歌词</span>
+            <span className="text-sm font-semibold text-white">{pickerTitle}</span>
             <button
               type="button"
-              onClick={() => setPickerOpen(false)}
+              onClick={() => {
+                setPickerOpen(false);
+                setPreviewCand(null);
+              }}
               className="rounded-full p-1 text-white/60 hover:bg-white/10 hover:text-white"
             >
               <X size={15} />
@@ -546,24 +747,134 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
               {searching ? "搜索中…" : "搜索"}
             </button>
           </form>
-          <div className="flex-1 space-y-1.5 overflow-y-auto">
-            {candidates.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                onClick={() => void handleSelectCandidate(c)}
-                className="flex w-full items-center justify-between rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 text-left text-xs transition hover:bg-white/12"
-              >
-                <div className="min-w-0">
-                  <div className="truncate font-medium text-white/90">{c.title}</div>
-                  <div className="truncate text-[11px] text-white/50">
-                    {c.artist} · {c.source} {c.synced_lyrics ? "· 逐行同步" : "· 纯文本"}
+          <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 md:grid-cols-2">
+            <div className="space-y-1.5 overflow-y-auto pr-1">
+              {candidates.map((c) => {
+                const selected = previewCand?.id === c.id;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setPreviewCand(c)}
+                    className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs transition ${
+                      selected
+                        ? "border-indigo-400/60 bg-indigo-500/20"
+                        : "border-white/10 bg-white/[0.05] hover:bg-white/12"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate font-medium text-white/90">{c.title}</div>
+                      <div className="truncate text-[11px] text-white/50">
+                        {c.artist} · {c.source} {c.synced_lyrics ? "· 逐行同步" : "· 纯文本"}
+                      </div>
+                    </div>
+                    <span className="ml-2 shrink-0 text-[11px] text-indigo-300">预览</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex min-h-0 flex-col rounded-xl border border-white/10 bg-black/30 p-3">
+              {previewCand ? (
+                <>
+                  <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-white/60">
+                    <span className="truncate">
+                      预览：{previewCand.title} ({previewCand.source})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleSelectCandidate(previewCand)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-indigo-500 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-400"
+                    >
+                      <Check size={11} />
+                      采用此版本
+                    </button>
                   </div>
+                  <pre className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-white/75">
+                    {previewCand.synced_lyrics || previewCand.plain_lyrics || "（无内容）"}
+                  </pre>
+                </>
+              ) : (
+                <div className="flex flex-1 items-center justify-center text-xs text-white/40">
+                  点击左侧候选预览内容，确认后再替换
                 </div>
-                <span className="ml-2 shrink-0 text-indigo-300">使用</span>
-              </button>
-            ))}
+              )}
+            </div>
           </div>
+          <div className="mt-3 flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                setPickerOpen(false);
+                setPreviewCand(null);
+              }}
+              className="rounded-xl border border-white/12 px-3 py-1.5 text-xs text-white/75 hover:bg-white/10"
+            >
+              保留当前歌词
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Revisions history drawer (P02) */}
+      {revisionsOpen && (
+        <div
+          className="glass-dock absolute inset-0 z-25 flex flex-col rounded-2xl p-4"
+          style={{ background: "rgba(18, 20, 28, 0.94)" }}
+        >
+          <div className="mb-3 flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-semibold text-white">歌词历史版本</h3>
+              <p className="text-[11px] text-white/45">随时恢复之前的手写稿、导入稿或在线版本（含偏移）</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRevisionsOpen(false)}
+              className="rounded-full p-1 text-white/60 hover:bg-white/10 hover:text-white"
+            >
+              <X size={15} />
+            </button>
+          </div>
+          {loadingRevs ? (
+            <div className="flex flex-1 items-center justify-center text-xs text-white/50">
+              读取历史版本中…
+            </div>
+          ) : revisions.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center text-xs text-white/45">
+              暂无历史版本记录
+            </div>
+          ) : (
+            <div className="flex-1 space-y-2 overflow-y-auto pr-1">
+              {revisions.map((rev) => (
+                <div
+                  key={rev.id}
+                  className="rounded-xl border border-white/10 bg-white/[0.04] p-3 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[11px] text-white/70 tabular-nums">
+                      <span className="font-medium text-white">{sourceLabel(rev.source)}</span>
+                      {" · "}
+                      {rev.note || "修订"}
+                      {" · 偏移 "}
+                      {rev.offset_ms >= 0 ? `+${rev.offset_ms}` : rev.offset_ms}ms
+                      {" · "}
+                      {fmtRevTime(rev.created_at)}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleRestoreRevision(rev)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-indigo-400/35 bg-indigo-500/25 px-2.5 py-1 text-[11px] text-indigo-100 hover:bg-indigo-500/40"
+                    >
+                      <RotateCcw size={11} />
+                      恢复此版本
+                    </button>
+                  </div>
+                  <p className="mt-1.5 line-clamp-2 whitespace-pre-line font-mono text-[11px] text-white/55">
+                    {rev.content}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -1,26 +1,33 @@
 import { useEffect, useState } from "react";
 import {
   Activity,
+  AlertCircle,
   Disc3,
   ExternalLink,
+  Loader2,
   Pause,
   Play,
   Power,
+  RotateCcw,
   SkipBack,
   SkipForward,
 } from "lucide-react";
 import {
   ipcAppQuit,
   ipcPerfMonitorSetOpen,
+  ipcPlayerGetDeviceStatus,
   ipcPlayerGetSnapshot,
   ipcPlayerNext,
   ipcPlayerPrev,
+  ipcPlayerRetry,
   ipcPlayerTogglePause,
   ipcSettingsGetAll,
   ipcThemeGetActive,
   ipcWindowHideTrayMenu,
   ipcWindowShowMain,
   sonoraCoverUrl,
+  startSyncEventStream,
+  type AudioDeviceStatus,
   type PlaybackSnapshot,
 } from "../lib/ipc";
 import {
@@ -31,13 +38,18 @@ import {
 
 /**
  * Unified Apple Liquid Glass tray context popup window (`index.html#tray`).
+ * Subscribes to live SyncEvents so tray, main window, and SMTC stay instantaneously synchronized (A05).
  */
 export function TrayMenuApp() {
   const [snap, setSnap] = useState<PlaybackSnapshot | null>(null);
+  const [deviceStatus, setDeviceStatus] = useState<AudioDeviceStatus | null>(null);
   const [perfOpen, setPerfOpen] = useState(false);
 
   const refreshState = () => {
     void ipcPlayerGetSnapshot().then(setSnap);
+    void ipcPlayerGetDeviceStatus()
+      .then(setDeviceStatus)
+      .catch(() => {});
     void ipcSettingsGetAll()
       .then((s) => setPerfOpen(Boolean(s.perf_monitor_enabled)))
       .catch(() => {});
@@ -52,6 +64,19 @@ export function TrayMenuApp() {
     hydrateCachedTheme();
     refreshState();
 
+    let stopSync: (() => void) | undefined;
+    void startSyncEventStream((evt) => {
+      if (evt.kind === "playback_changed") {
+        setSnap(evt.snapshot);
+      } else if (evt.kind === "device_status_changed") {
+        setDeviceStatus(evt.status);
+      } else if (evt.kind === "theme_changed") {
+        applyThemeToDocument(evt.theme, false);
+      }
+    }).then((fn) => {
+      stopSync = fn;
+    });
+
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") void ipcWindowHideTrayMenu();
     };
@@ -62,6 +87,7 @@ export function TrayMenuApp() {
     window.addEventListener("keydown", onKey);
     window.addEventListener("storage", onStorage);
     return () => {
+      stopSync?.();
       window.removeEventListener("focus", refreshState);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("storage", onStorage);
@@ -69,7 +95,9 @@ export function TrayMenuApp() {
   }, []);
 
   const track = snap?.current_track ?? null;
-  const isPlaying = snap?.state === "playing" || snap?.state === "buffering";
+  const isBuffering = snap?.state === "buffering";
+  const isError = snap?.state === "error";
+  const isPlaying = snap?.state === "playing";
   const cover = track ? sonoraCoverUrl(track.cover_hash, 256) : null;
 
   const handleTogglePerf = async () => {
@@ -110,8 +138,21 @@ export function TrayMenuApp() {
               {primaryTitle}
             </div>
             <div className="mt-0.5 truncate text-[10px] text-white/50">
-              {secondaryMeta}
-              {snap?.quality ? ` · ${snap.quality.codec_label}` : ""}
+              {isError ? (
+                <span className="inline-flex items-center gap-1 text-rose-300">
+                  <AlertCircle size={10} />
+                  {snap?.error_message || "播放失败"}
+                </span>
+              ) : isBuffering ? (
+                <span className="text-indigo-300">正在缓冲…</span>
+              ) : deviceStatus && !deviceStatus.available ? (
+                <span className="text-amber-300">输出设备不可用</span>
+              ) : (
+                <>
+                  {secondaryMeta}
+                  {snap?.quality ? ` · ${snap.quality.codec_label}` : ""}
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -122,7 +163,6 @@ export function TrayMenuApp() {
             type="button"
             onClick={() => {
               void ipcPlayerPrev();
-              window.setTimeout(refreshState, 220);
             }}
             className="rounded-full p-2 text-white/70 transition hover:bg-white/10 hover:text-white"
             aria-label="上一首"
@@ -132,13 +172,16 @@ export function TrayMenuApp() {
           <button
             type="button"
             onClick={() => {
-              void ipcPlayerTogglePause();
-              window.setTimeout(refreshState, 160);
+              void (isError ? ipcPlayerRetry() : ipcPlayerTogglePause());
             }}
             className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-neutral-950 shadow-lg transition hover:scale-105 active:scale-95"
-            aria-label={isPlaying ? "暂停" : "播放"}
+            aria-label={isError ? "重试播放" : isPlaying ? "暂停" : "播放"}
           >
-            {isPlaying ? (
+            {isBuffering ? (
+              <Loader2 size={16} strokeWidth={2.2} className="animate-spin" />
+            ) : isError ? (
+              <RotateCcw size={15} strokeWidth={2.2} />
+            ) : isPlaying ? (
               <Pause size={16} strokeWidth={2.2} />
             ) : (
               <Play size={16} strokeWidth={2.2} className="translate-x-[1px]" />
@@ -148,7 +191,6 @@ export function TrayMenuApp() {
             type="button"
             onClick={() => {
               void ipcPlayerNext();
-              window.setTimeout(refreshState, 220);
             }}
             className="rounded-full p-2 text-white/70 transition hover:bg-white/10 hover:text-white"
             aria-label="下一首"

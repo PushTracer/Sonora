@@ -1,0 +1,269 @@
+# 开发记录
+
+每次追加一个简短条目。字段为日期、任务编号、状态、改动位置、验证命令与结果、未验证事项、下一项。完成后同步 [任务清单](TASKS.md)。记录中不要保存凭证、完整播放地址和个人数据。
+
+## 基线 25c4c9c
+
+- 前端构建通过，主 JS 617.21 KB，gzip 184.20 KB。Rust 工作区 48 通过、1 个联网测试跳过。三项静态检查均为 0。五套社区主题包的 ID、名称和版本与索引一致。
+- 本机固定工具链缺 rustfmt，单独运行本机已有格式化工具发现 27 个文件有差异。不要为单个功能批量重排无关文件。
+- 已用真实 Rust 类型复现音质枚举差异。内存 SQLite 重放了空结果覆盖歌词、未指定分 P 清除多条剪辑、相同位置追加覆盖。尚未实测声卡、网络及长时间资源占用。
+- 起点为 U01。此处只记录起始情况，后续状态以具体任务记录为准。
+
+
+## 2026-12-27 · U01
+
+- 状态：已完成
+- 改动位置：`crates/sonora-shared/src/update.rs`、`crates/sonora-shared/src/lib.rs`、`crates/sonora-shared/src/player.rs`、`crates/sonora-store/src/db.rs`、`crates/sonora-store/src/lib.rs`、`apps/desktop/src-tauri/src/updates.rs`、`apps/desktop/src-tauri/src/lib.rs`、`apps/desktop/src-tauri/src/commands.rs`、`apps/desktop/src-tauri/src/channels.rs`、`apps/desktop/ui/src/lib/ipc.ts`、`apps/desktop/ui/src/store/updateStore.ts`、`apps/desktop/ui/src/components/AudioSettingsModal.tsx`、`apps/desktop/ui/src/App.tsx`
+- 验证命令与结果：
+  - `npm.cmd --prefix apps/desktop/ui run build` → 通过（主 JS 624.56 KB，gzip 186.17 KB）
+  - `cargo test --workspace --locked` → 57 通过，0 失败，1 个联网测试跳过（含新增 1 项 DB 持久化隔离与损坏测试、8 项 SemVer/发布评估/单调度器/24h 频控/禁用取消/并发合并/损坏回滚/本地模拟 HTTP 响应与体积限制测试）
+  - 三项静态审计 → `HIFI_HITS=0 UI_HITS=0 TAURI_HITS=0`；`git diff --check` 通过
+- 未验证事项：真实桌面窗口休眠跨日与外部浏览器打开 GitHub Release 页面的实机交互待打包后人工确认（离线与本地模拟 HTTP 均已覆盖）。
+- 下一项：P01
+
+
+### U01 补充复核
+
+本地 agy 已将调度器改为使用 Tauri 运行时，处理关闭开关与请求完成的竞争、取消后的立即手动检查、时钟回拨、稍后提醒到期及预发布版本比较。独立重跑 `cargo test -p sonora-desktop --lib updates:: --locked`，14 项通过，包含从没有 Tokio 上下文的同步线程启动。仍需实机验证跨日唤醒和发布页交互。
+
+## 2026-12-27 · P01
+
+- 状态：已完成
+- 改动位置：`crates/sonora-shared/src/player.rs`、`crates/sonora-audio/src/engine.rs`、`crates/sonora-bili/src/playurl.rs`、`crates/sonora-store/src/db.rs`、`apps/desktop/src-tauri/src/commands.rs`、`apps/desktop/ui/src/components/AudioSettingsModal.tsx`
+- 验证命令与结果：
+  - `npm.cmd --prefix apps/desktop/ui run build` → 通过（主 JS 625.08 KB，gzip 186.29 KB）
+  - `cargo test --workspace --locked` → 59 通过，0 失败，1 个联网测试跳过（含新增 4 种音质枚举序列化往返 + 旧值 `lossless_only_fallback_h_q` 兼容与 SQLite 重写测试）
+  - 变更细节：`player_set_quality_pref` 改为先落库再发引擎命令并在失败时回滚数据库；引擎切换音质时失效旧预热缓存；设置弹窗失败自动回滚选中项并显示错误提示。
+- 未验证事项：无
+- 下一项：P02
+
+
+## 2026-12-27 · P02
+
+- 状态：已完成
+- 改动位置：`crates/sonora-shared/src/media.rs`、`crates/sonora-store/src/db.rs`、`apps/desktop/src-tauri/src/commands.rs`、`apps/desktop/src-tauri/src/lib.rs`、`apps/desktop/ui/src/lib/ipc.ts`、`apps/desktop/ui/src/components/LyricsStage.tsx`
+- 验证命令与结果：
+  - `npm.cmd --prefix apps/desktop/ui run build` → 通过（主 JS 632.44 KB，gzip 188.35 KB）
+  - `cargo test --workspace --locked` → 60 通过，0 失败，1 个联网测试跳过（含新增 `p02_lyrics_user_draft_offset_revisions_survive_empty_refresh` 回归测试：手写稿 +500ms 偏移抗空结果/断网、独立 `lyrics_user_drafts` 持久、采用在线候选后自动归档至 `lyrics_revisions` 并可恢复、兼容旧库 `local` 行）
+  - 前端改动：`重检字幕` 改为无写入预览候选面板（采用才替换），新增历史版本恢复抽屉、请求序号+曲目身份隔离、导入编码校验（UTF-8/GB18030/二进制拦截）与保存偏移保留。
+- 未验证事项：无
+- 下一项：P03
+
+
+## 2026-12-27 · P03
+
+- 状态：已完成
+- 改动位置：`crates/sonora-shared/src/media.rs`、`crates/sonora-store/src/db.rs`、`crates/sonora-audio/src/engine.rs`、`apps/desktop/src-tauri/src/lib.rs`、`apps/desktop/src-tauri/src/commands.rs`、`apps/desktop/ui/src/lib/ipc.ts`、`apps/desktop/ui/src/components/TrackTable.tsx`、`apps/desktop/ui/src/components/ClipEditorModal.tsx`、`apps/desktop/ui/src/App.tsx`
+- 验证命令与结果：
+  - `npm.cmd --prefix apps/desktop/ui run build` → 通过（主 JS 634.72 KB，gzip 188.96 KB）
+  - `cargo test --workspace --locked` → 62 通过，0 失败，1 个联网测试跳过（含新增 `p03_multi_p_clips_isolation_scopes_and_invalid_save` 与 `clip_bypass_isolates_playing_part_from_other_parts_and_videos`）
+  - 变更细节：`StreamResolver::resolve_cid` 在加载剪辑、缓存键、快照、历史和 SMTC 前先解析真实 `cid`；`db.rs` 移除 `cid=0` 跨分 P 读取，无效保存不再删原记录，引入 `ClipScope::{Part, Default, AllVideo}` 严格隔离清理；剪辑旁路绑定 `(bvid, cid)` 实例身份；前端按行精确传 `cid` 并提供作用域切换与整视频二次确认清理。
+- 未验证事项：无
+- 下一项：P04
+
+
+## 2026-12-27 · P04
+
+- 状态：已完成
+- 改动位置：`crates/sonora-audio/src/dsp.rs`、`crates/sonora-audio/src/lib.rs`、`crates/sonora-audio/src/engine.rs`
+- 验证命令与结果：
+  - `cargo test --workspace --locked` → 70 通过，0 失败，1 个联网测试跳过（含新增 `p04_dual_path_crossfade_handles_mismatched_rates_chunks_peak_limits_and_clock_handoff` 与 `p04_master_mute_reaches_exact_zero_during_crossfade`）
+  - 变更细节：将 DSP 拆为逐曲独立 `TrackDsp`（条件重采样 + 10 段 PEQ + 响度归一化）、目标输出采样率 `CrossfadeMixer`（左右声道余帧队列对齐、不截丢较长块、按有效剪辑首尾触发、过渡结束无缝承接 `next_dsp`/余帧/时钟）、单路后置 `MasterOutputDsp`（统一静音平滑归零 + 主音量 + 软限幅）。切模式/切音质/Seek/Stop 均取消在途交叉淡化。
+- 未验证事项：实机声卡听感验收待打包后进行（44.1kHz/96kHz→48kHz 假解码器与静音归零离线测试已通过）。
+- 下一项：P05
+
+
+## 2026-12-27 · P05
+
+- 状态：已完成
+- 改动位置：`crates/sonora-audio/src/output.rs`、`crates/sonora-audio/src/lib.rs`、`crates/sonora-audio/src/engine.rs`
+- 验证命令与结果：
+  - `cargo test --workspace --locked` → 73 通过，0 失败，1 个联网测试跳过（含新增 `p05_pause_preserves_all_frames_without_drop`、`p05_manual_switch_seek_and_rapid_abc_discard_all_stale_frames`、`p05_natural_eof_drains_complete_tail_and_underrun_does_not_advance_clock`）
+  - 变更细节：环形缓冲区改为原子完整立体声帧 `TaggedStereoFrame { l, r, generation }`；切歌/Seek/Stop 通过 `RealtimeFlags::flush_generation` 无锁无分配丢弃旧代际帧并重置滤波器、重采样残留与频谱；暂停不弹出环形缓冲保留全部已排帧；自然 EOF 进入 `draining_eof` 尾音排空等待；欠载不推进 `played_frames` 时钟；无效时长不伪造进度与缓冲。
+- 未验证事项：实机 WASAPI/声卡延迟听感验收待打包后验证。
+- 下一项：P06
+
+
+## 2026-12-27 · P06
+
+- 状态：已完成
+- 改动位置：`crates/sonora-shared/src/media.rs`、`crates/sonora-store/src/db.rs`、`crates/sonora-store/src/cache.rs`、`crates/sonora-audio/src/source.rs`、`crates/sonora-audio/src/lib.rs`、`crates/sonora-audio/src/engine.rs`、`apps/desktop/src-tauri/src/lib.rs`、`apps/desktop/src-tauri/src/commands.rs`
+- 验证命令与结果：
+  - `cargo test --workspace --locked` → 74 通过，0 失败，1 个联网测试跳过（含新增 `p06_persistent_chunk_reuse_resource_change_truncation_and_protected_lru`：本地模拟 Range 服务验证重启仅发 1 字节校验即复用磁盘中间块与尾块、ETag/资源变更丢弃旧位图禁止跨版本拼接、截断恢复、正在播放保护下的 LRU 淘汰）
+  - 变更细节：定义纯 Rust `AudioCacheIndex` 接口并由宿主注入 `DbAudioCacheIndex`；新增 `resource_etag` 兼容升级列、启动磁盘/索引对账 `reconcile_audio_cache`、实际磁盘占用口径 LRU、严格 206 `Content-Range` 与长度校验、同块并发在途去重、写入成功后提交位图、分批持久与 `Drop` 刷盘、被占用缓存文件清理如实报错。
+- 未验证事项：超大文件真实磁盘满（ENOSPC）异常待实机验证。
+- 下一项：P07
+
+
+## 2026-12-27 · P07 & 0.1.1 阶段整体验收
+
+- 状态：已完成（0.1.1 全部 8 项 U01 + P01–P07 完成）
+- 改动位置：`crates/sonora-store/src/db.rs`、`apps/desktop/src-tauri/src/commands.rs`、`apps/desktop/src-tauri/src/lib.rs`、`apps/desktop/ui/src/lib/ipc.ts`、`apps/desktop/ui/src/App.tsx`
+- 验证命令与结果：
+  - `npm.cmd --prefix apps/desktop/ui run build` → 通过（主 JS 634.76 KB，gzip 188.96 KB）
+  - `cargo test --workspace --locked` → 75 通过，0 失败，1 个联网测试跳过（含新增 `p07_concurrent_appends_atomic_import_rollback_and_5000_batch_remove`：并发追加零覆盖、目标库不存在单事务全回滚、目标库+默认库单事务去重导入、5000 首单次批量移除 500 首重排一次 + 原位置撤销恢复）
+  - 0.1.1 VERIFY 审计 → `HIFI_HITS=0 UI_HITS=0 TAURI_HITS=0`；`git diff --check` 通过
+- 未验证事项：实机声卡、外网 B 站登录与真机桌面窗口交互留待打包回归；所有离线逻辑、模拟网络、SQLite 事务与双路 DSP 回归均已通过。
+- 下一项：A01（进入 0.1.2 播放可靠性阶段）
+
+
+## 2026-12-27 · A01
+
+- 状态：已完成
+- 改动位置：`crates/sonora-audio/src/source.rs`、`crates/sonora-audio/src/engine.rs`、`apps/desktop/src-tauri/src/lib.rs`
+- 验证命令与结果：
+  - `cargo test --workspace --locked` → 76 通过，0 失败，1 个联网测试跳过（含新增 `a01_rapid_abc_cancels_stale_loads_and_attributes_error_to_final_target`）
+  - 变更细节：合并普通播放与 15 秒预热至统一 `PrepareContext::prepare`（共用 `resolve_cid`/剪辑/音质/刷新回调/持久缓存/取消令牌）；加载改为非阻塞可取消 `PendingLoad` + 单调 `load_seq` 校验，连续点歌 A→B→C 取消旧任务并丢弃过期结果；合并同轮拖动产生的连续 `Seek`；记住缓冲中暂停意图；SMTC 立即更新标题并以播放实例序号保护封面回写防止旧图覆盖。
+- 未验证事项：无
+- 下一项：A02
+
+
+## 2026-12-27 · A02
+
+- 状态：已完成
+- 改动位置：`crates/sonora-shared/src/error.rs`、`crates/sonora-shared/src/player.rs`、`crates/sonora-audio/src/source.rs`、`crates/sonora-audio/src/decoder.rs`、`crates/sonora-audio/src/queue.rs`、`crates/sonora-audio/src/engine.rs`、`crates/sonora-store/src/db.rs`、`apps/desktop/src-tauri/src/commands.rs`、`apps/desktop/src-tauri/src/lib.rs`、`apps/desktop/ui/src/lib/ipc.ts`、`apps/desktop/ui/src/store/playerStore.ts`、`apps/desktop/ui/src/components/PlayerDock.tsx`、`apps/desktop/ui/src/components/AudioSettingsModal.tsx`
+- 验证命令与结果：
+  - `npm.cmd --prefix apps/desktop/ui run build` → 通过（主 JS 636.87 KB，gzip 189.55 KB）
+  - `cargo test --workspace --locked` → 82 通过，0 失败，1 个联网测试跳过（新增 6 项 A02 回归：`a02_range_validation_cdn_failover_bounded_200_416_recheck_and_short_read`、`a02_coalesced_403_refresh_resource_identity_and_auth_expiry`、`a02_decoder_distinguishes_eof_network_auth_and_decode_corruption`、`a02_error_classification_downgrade_retry_and_skip_on_error`、`a02_midstream_disconnect_triggers_resume_without_false_eof`、`a02_settings_skip_on_error_roundtrip_and_legacy_default`）
+  - 三项静态审计 → `HIFI_HITS=0 UI_HITS=0 TAURI_HITS=0`；`git diff --check` 通过
+- 变更细节：修复工作区残留的 `PlaybackSnapshot.error_kind` 编译缺口；为 `SonoraError` 增加 `playback_error_kind()` 分类（区分 `NetworkOffline`/`AuthExpired`/`QualityUnavailable`/`DecodeCorrupted`/`DeviceUnavailable`/`Cancelled`）；`source.rs` 保留类型化 `SonoraError` 透传、严格校验 206 `Content-Range` 起止/总长/ETag 与短读、有界 200 读取、416 长度复查、按序切 CDN 并置顶健康镜像、401/403/410 并发合并单次刷新与资源变更拒拼、指数退避与可取消等待；`decoder.rs` 区分真 EOF、I/O 传输/鉴权错误和连续帧解码损坏；`engine.rs` 实现准备期音质降级链、播放中/Seek 断流续播与降级（不误当 EOF 跳曲、不重发 `TrackStarted`）、`AudioCommand::Retry` 保留进度手动重试及 `skip_on_error`（带全失败防死循环保护）；补齐 Tauri IPC 与前端错误分类标签、重试按钮和“播放失败后自动跳过下一首”开关。
+- 未验证事项：真实 B 站外网 CDN 弱网/限速/真实过期签名下的长时间实机听感与 UI 点击交互未实测（所有网络故障、Range 异常、403/416、降级、续播、重试与跳过均已通过本地模拟 HTTP 服务与离线回归验证）。
+- 下一项：A03
+
+
+## 2026-12-27 · A03
+
+- 状态：已完成
+- 改动位置：`crates/sonora-shared/src/player.rs`、`crates/sonora-audio/src/output.rs`、`crates/sonora-audio/src/engine.rs`、`crates/sonora-audio/src/lib.rs`、`crates/sonora-store/src/db.rs`、`apps/desktop/src-tauri/src/commands.rs`、`apps/desktop/src-tauri/src/lib.rs`、`apps/desktop/ui/src/lib/ipc.ts`、`apps/desktop/ui/src/store/playerStore.ts`、`apps/desktop/ui/src/App.tsx`、`apps/desktop/ui/src/components/AudioSettingsModal.tsx`、`apps/desktop/ui/src/components/PlayerDock.tsx`
+- 验证命令与结果：
+  - `npm.cmd --prefix apps/desktop/ui run build` → 通过（主 JS 643.55 KB，gzip 191.37 KB）
+  - `cargo test --workspace --locked` → 90 通过，0 失败，1 个联网测试跳过（含新增 `a03_device_selection_unplug_pause_recovery_and_no_fake_playing`、`a03_a04_loudness_cache_and_device_settings_roundtrip`）
+  - 三项静态审计 → `HIFI_HITS=0 UI_HITS=0 TAURI_HITS=0`；`git diff --check` 通过
+- 变更细节：抽象 `AudioOutputFactory` 与 `CpalOutputFactory`（含零锁无分配 `RealtimeFlags.stream_error` 与可注入模拟设备）；支持枚举输出设备、选择指定设备或跟随系统默认，实时公开采样率/声道/可用状态及错误信息；修复无设备时静默进入 `Playing` 的假报播放缺陷（强制进入 `Error(DeviceUnavailable)` 且不发 `TrackStarted`）；播放中检测到耳机拔出、流错误或跟随系统默认设备切换时立即暂停防外放并保留源播放位置；切设备或恢复设备后按新采样率重建 `TrackDsp`/`MasterOutputDsp`/`SpectrumAnalyzer` 并续播；补齐 `player_list_output_devices` / `player_get_device_status` / `player_set_output_device` 与设置面板/底栏状态展示。
+- 未验证事项：物理 Windows 声卡/USB DAC/蓝牙耳机真实热插拔与 WASAPI 系统音频路由切回场景未在实机外设上实测（已通过 `MockAudioOutputFactory` 完成无设备、48kHz→拔出耳机暂停→96kHz 切换恢复的离线回归）。
+- 下一项：A04
+
+
+## 2026-12-27 · A04
+
+- 状态：已完成
+- 改动位置：`crates/sonora-shared/src/player.rs`、`crates/sonora-audio/src/loudness.rs`（新增）、`crates/sonora-audio/src/dsp.rs`、`crates/sonora-audio/src/engine.rs`、`crates/sonora-audio/src/lib.rs`、`crates/sonora-store/src/db.rs`、`apps/desktop/src-tauri/src/commands.rs`、`apps/desktop/src-tauri/src/lib.rs`、`apps/desktop/ui/src/lib/ipc.ts`、`apps/desktop/ui/src/components/AudioSettingsModal.tsx`
+- 验证命令与结果：
+  - `cargo test --workspace --locked` → 90 通过，0 失败（含新增 6 项 A04 回归：`a04_bs1770_k_weighting_matches_reference_coefficients_at_48khz`、`a04_ebu_tech_3341_sine_reference_vectors_and_gating`、`a04_true_peak_detects_intersample_overs_and_limits_gain_preserving_dynamic_range`、`a04_album_mode_histogram_aggregation_matches_exact_pooled_gating`、`a03_a04_loudness_cache_and_device_settings_roundtrip`、`a04_bili_resolver_loudness_track_and_album_modes`）
+  - 测试向量与容差记录：
+    - BS.1770-4 表 1/表 2 48kHz K-weighting 系数偏差 `< 1e-10`；44.1/48/96kHz 下 997Hz 响应 `+0.69 ± 0.08 dB`、10kHz `+4.0 ± 0.15 dB`、20Hz `< -4 dB`；
+    - EBU Tech 3341 997Hz 双声道 `-23.0 dBFS`（44.1/48/96kHz）测得 `-23.0 ± 0.10 LUFS`、`-33.0 dBFS` 测得 `-33.0 ± 0.10 LUFS`、单声道 `-23.0 dBFS` 测得 `-26.01 ± 0.10 LUFS`；
+    - 门限测试：纯静音及 `-76 dBFS` 被 `-70 LUFS` 绝对门限过滤并返回 `None`/增益 `1.0`；`5s@-20dBFS + 10s 静音 + 5s@-36dBFS` 经绝对+相对门限（`-10 LU`）锚定 `-20.0 ± 0.25 LUFS`；
+    - True Peak 与动态范围：`fs/4` +45° 相移样本峰值 `-3.01 dBFS`（理论间样本峰值 `0.00 dBTP`）经 48-tap Kaiser 4x 多相 FIR 检出在 `-0.25 ~ +0.35 dBTP`；高动态信号（LRA > 5 LU）应用静态 R128 增益后输出 True Peak `<= -1.0 + 0.05 dBTP`，LRA 偏差 `< 0.05 LU`；
+    - 专辑模式：紧凑 0.1-LU 直方图持久化聚合与全块池化双门限结果偏差 `<= 0.10 LU`。
+- 变更细节：以双精度 ITU-R BS.1770-4 / EBU R128（Tech 3341/3342）实现替换原简易 AGC；支持 400ms/75% 重叠双门限积分响度、3s 短时 LRA、4x 多相 FIR True Peak 检测与 `-1.0 dBTP` 限顶保护；新增 SQLite `track_loudness` 缓存表与曲目/专辑模式切换、`loudness_target_lufs` 目标配置（-14/-16/-18/-23 LUFS）；命中缓存采用恒定静态增益保持动态范围零压缩，首次流式未命中时按门限平滑收敛并保护静音不抬噪，自然播完持久化结果。
+- 未验证事项：真实 B 站多首高动态古典/演唱会曲目在实机声卡下的主观听感与长时缓存命中率未做人工试听（所有数学指标、门限、True Peak 与 SQLite 持久化均已通过离线参考向量回归）。
+- 下一项：A05
+
+
+## 2026-12-27 · A05
+
+- 状态：已完成
+- 改动位置：`crates/sonora-audio/src/engine.rs`、`crates/sonora-os/src/media_controls.rs`、`apps/desktop/src-tauri/src/channels.rs`、`apps/desktop/src-tauri/src/lib.rs`、`apps/desktop/ui/src/App.tsx`、`apps/desktop/ui/src/components/TrayMenuApp.tsx`
+- 验证命令与结果：
+  - `npm.cmd --prefix apps/desktop/ui run build` → 通过
+  - `cargo test --workspace --locked` → 90 通过，0 失败，1 个联网测试跳过（含新增 `a04_a05_loudness_cache_persistence_pause_while_buffering_and_prewarm_invalidation` 及既有 `a01_rapid_abc_cancels_stale_loads_and_attributes_error_to_final_target`、`a02_error_classification_downgrade_retry_and_skip_on_error`）
+  - 0.1.2 阶段完整 VERIFY 审计 → `HIFI_HITS=0 UI_HITS=0 TAURI_HITS=0`；`git diff --check` 通过
+- 变更细节：严格落实仅当输出设备就绪且开始推送有效解码帧时才触发 `EngineEvent::TrackStarted`（避免无设备/缓冲中暂停/首帧损坏写入误报播放记录）；`request_load_internal`、`SetMode`、`SetQualityPref`、`SetActiveClip` 与 `PrewarmJob` 完成校验全链路校验并使过期预热失效；修复 `subscribe_sync_events` 在主窗口隐藏至托盘时丢弃 `PlaybackChanged`/`QueueChanged`/`DeviceStatusChanged` 的同步缺陷；`TrayMenuApp` 接入实时 `SyncEvent` 订阅并补全缓冲、错误与重试状态；`App.tsx` 二进制心跳对账由仅对账 `Playing` 扩展为任意状态差异即时对账，杜绝卡在 `Buffering`；SMTC 在 `Buffering` 时不再误报 `Playing`，并在 `Idle`/`Error`/曲目切换时递增封面序号锁，彻底阻断旧曲目慢封面回写覆盖。
+- 未验证事项：Windows 实机桌面下主窗口最小化/隐藏后与托盘弹窗、系统媒体浮窗（SMTC）的真机点击联调未运行桌面 GUI 实测（所有引擎状态机、预热失效与通道逻辑已通过离线自动化回归与前端 TypeScript 构建校验）。
+- 下一项：L01（进入 0.2.0 曲库、账号、数据阶段）
+
+
+## 2026-12-27 · L01
+
+- 状态：已完成
+- 改动位置：`crates/sonora-shared/src/media.rs`、`crates/sonora-store/src/db.rs`、`crates/sonora-store/src/lib.rs`、`apps/desktop/src-tauri/src/commands.rs`、`apps/desktop/src-tauri/src/lib.rs`、`apps/desktop/ui/src/lib/ipc.ts`、`apps/desktop/ui/src/App.tsx`
+- 验证命令与结果：
+  - `cargo test --workspace --locked` → 95 通过，0 失败，1 个联网测试跳过（含新增 `l01_legacy_wal_upgrade_backup_repeat_startup_mid_failure_recovery_and_fk_check`）
+  - 三项静态审计 → `HIFI_HITS=0 UI_HITS=0 TAURI_HITS=0`；`git diff --check` 通过
+- 变更细节：引入顺序版本化 SQLite 迁移框架（`CURRENT_SCHEMA_VERSION = 3`，同步维护 `schema_migrations` 表与 `PRAGMA user_version`），V1 兼容基线与 `resource_etag`，V2 事务重建 `local_playlist_items` 引入稳定条目主键 `item_id`（`pli_...`）、虚拟分轨 `segment_id` 与扩展元数据列（`custom_artist`/`custom_album`/`tags_json`），V3 新增 `track_play_stats`（由旧 `play_history` 回填）与检索索引；升级文件库前通过 `VACUUM INTO` 生成 WAL 一致性备份至 `backups/` 并校验 `PRAGMA integrity_check`（保留最近 10 份），提供 `restore_from_backup` 清理陈旧 `-wal`/`-shm` 恢复；迁移结束后强制执行 `PRAGMA foreign_key_check`；重排、按 `item_id` 批量移除与撤销恢复均保持稳定 `item_id` 不变，保留旧 `bvid:cid` 定位及同 `(bvid, cid)` 多虚拟分轨共存。
+- 未验证事项：真实用户旧库在实机桌面进程升级后的长时间回归未执行（所有 WAL 未 checkpoint 备份、V2 中途失败回滚、备份恢复、V0→V3 升级、重复启动幂等与外键违规拦截均已在磁盘 SQLite 回归中验证）。
+- 下一项：L02
+
+
+## 2026-12-27 · L02
+
+- 状态：已完成
+- 改动位置：`crates/sonora-shared/src/error.rs`、`crates/sonora-shared/src/media.rs`、`crates/sonora-bili/src/video.rs`、`crates/sonora-bili/src/lib.rs`、`apps/desktop/src-tauri/src/lib.rs`、`apps/desktop/src-tauri/src/commands.rs`、`apps/desktop/ui/src/lib/ipc.ts`、`apps/desktop/ui/src/store/libraryStore.ts`、`apps/desktop/ui/src/App.tsx`、`apps/desktop/ui/src/components/CommandPalette.tsx`、`apps/desktop/ui/src/components/ImportModal.tsx`
+- 验证命令与结果：
+  - `npm.cmd --prefix apps/desktop/ui run build` → 通过（主 JS 659.77 KB，gzip 195.38 KB）
+  - `cargo test --workspace --locked` → 95 通过，0 失败，1 个联网测试跳过（含新增 `l02_unified_parser_handles_bv_av_urls_share_text_b23_and_out_of_range_parts`、`l02_short_url_redirect_preserves_target_or_fallback_page`、`l02_search_cancel_registry_supersedes_and_isolates_scopes`）
+  - 三项静态审计 → `HIFI_HITS=0 UI_HITS=0 TAURI_HITS=0`；`git diff --check` 通过
+- 变更细节：统一 BV、AV（调用 `get_video_view_by_aid`）、完整链接（含移动端/watchlater/无协议头/分享文案）和 `b23.tv` 短链解析（严格校验 `b23.tv` 域名并保留跳转目标或短链自身 `?p=N`），明确 1-based 分 P 选择规则并对 `P0` 或 `P > 总分 P` 返回 `page_out_of_range` 与明确告警，新增统一命令 `resolve_bili_video` 供主搜索、Ctrl+K 与导入弹窗共用且过界时不静默误播/误导而是展开可选分 P；新增 `SonoraError::Cancelled`、作用域级 `SearchCancelRegistry` 与 `search_cancel` 命令，主搜索、Ctrl+K、导入弹窗全部接入分页（上一页/下一页）与实时取消及请求序号防过期覆盖。
+- 未验证事项：真实外网 `b23.tv` 跳转、真实 B 站 WBI 分页搜索接口与桌面 GUI 实机点击未执行（本地模拟 HTTP 302 跳转、解析边界、取消作用域隔离及前端类型构建均已通过）。
+- 下一项：L03
+
+
+## 2026-12-27 · L03
+
+- 状态：已完成
+- 改动位置：`crates/sonora-shared/src/media.rs`、`crates/sonora-store/src/db.rs`、`apps/desktop/src-tauri/src/commands.rs`、`apps/desktop/src-tauri/src/lib.rs`、`apps/desktop/ui/src/lib/ipc.ts`、`apps/desktop/ui/src/components/CommandPalette.tsx`、`apps/desktop/ui/src/App.tsx`
+- 验证命令与结果：
+  - `npm.cmd --prefix apps/desktop/ui run build` → 通过（主 JS 659.77 KB，gzip 195.38 KB）
+  - `cargo test --workspace --locked` → 95 通过，0 失败，1 个联网测试跳过（含新增 `l03_local_library_search_filters_sorting_and_10k_benchmark`）
+  - `cargo test -p sonora-store --release --locked db::tests::l03_local_library_search_filters_sorting_and_10k_benchmark -- --nocapture` → 通过
+  - 万首本地曲库检索基准（10,000 条本地曲库条目，含 `tracks`/`track_parts`/`tags_json`/`track_play_stats`，每项重复 20 次取中位数与 P95）：
+    - Release（优化构建）：`keyword_title_10k`（hits=20）中位数 `26.09ms` / P95 `30.40ms`；`combined_filters_10k`（hits=11，标题+标签+专辑+分 P 组合）中位数 `6.21ms` / P95 `7.42ms`；`sort_play_count_10k`（10,000 条按播放次数降序）中位数 `15.08ms` / P95 `16.94ms`；`sort_owner_name_10k`（10,000 条按 UP 主升序）中位数 `15.87ms` / P95 `18.45ms`。
+    - Debug（调试构建）：`keyword_title_10k` `39.44ms` / P95 `50.35ms`；`combined_filters_10k` `9.86ms` / P95 `10.85ms`；`sort_play_count_10k` `19.99ms` / P95 `20.54ms`；`sort_owner_name_10k` `20.64ms` / P95 `22.28ms`。
+  - 三项静态审计 → `HIFI_HITS=0 UI_HITS=0 TAURI_HITS=0`；`git diff --check` 通过
+- 变更细节：新增 `Database::search_local_library` 与 `library_search_local` IPC，支持按标题/自定义标题/歌手/UP 主/分 P（名称或 P 号）/标签（JSON 数组）/专辑及行内语法（`up:`/`artist:`/`part:`/`tag:`/`album:` 及中文别名）与结构化条件组合筛选，支持曲库范围限定、分页及按添加时间/播放次数/UP 主升降序排序；重构 `CommandPalette.tsx` 替换原空 `folderTracks` 过滤为真实本地曲库实时防抖检索，带排序与 5 项组合筛选面板、加载更多、耗时展示及精确 `(track, part, cid)` 播放。
+- 未验证事项：桌面 GUI 窗口内 Ctrl+K 面板键盘焦点与视觉交互未在实机运行验证（SQLite 检索语义、万首基准与前端类型构建均已通过）。
+- 下一项：L04
+
+
+## 2026-12-27 · L04
+
+- 状态：已完成
+- 改动位置：`crates/sonora-shared/src/media.rs`、`crates/sonora-shared/src/player.rs`、`crates/sonora-bili/src/client.rs`、`crates/sonora-bili/src/fav.rs`、`crates/sonora-bili/src/video.rs`、`crates/sonora-bili/src/lib.rs`、`crates/sonora-store/src/db.rs`、`apps/desktop/src-tauri/src/fav_sync.rs`（新增）、`apps/desktop/src-tauri/src/commands.rs`、`apps/desktop/src-tauri/src/lib.rs`、`apps/desktop/ui/src/lib/ipc.ts`、`apps/desktop/ui/src/components/TrackTable.tsx`、`apps/desktop/ui/src/components/ImportModal.tsx`、`apps/desktop/ui/src/components/LibraryMaintenanceModal.tsx`（新增）、`apps/desktop/ui/src/App.tsx`
+- 验证命令与结果：
+  - `npm.cmd --prefix apps/desktop/ui run build` → 通过（主 JS 694.46 KB，gzip 203.15 KB）
+  - `cargo test --workspace --locked` → 101 通过，0 失败，1 个联网测试跳过（含新增 4 项 L04 回归：`l04_local_favorites_account_isolation_and_incremental_sync_conflicts`、`l04_replace_invalid_track_preserves_clips_lyrics_and_custom_metadata`、`l04_heart_local_vs_remote_default_folder_and_failure_honesty`、`l04_paginated_resume_incomplete_no_delete_invalid_scan_and_replace_e2e`）
+  - 三项静态审计 → `HIFI_HITS=0 UI_HITS=0 TAURI_HITS=0`；`git diff --check` 通过
+- 变更细节：
+  - SQLite 升级至 V4（`004_favorites_sync_and_account_isolation`）：为 `fav_folders` 增加 `account_mid` 与 `is_default`（按 B 站 `attr & 2 == 0` 准确识别默认收藏夹并按同步账号严格隔离创建/收藏/合集），新增 `local_favorites`、`fav_sync_checkpoints`、`playlist_sync_links`。
+  - 明确分离本地收藏（离线可用、重启持久）与远端 B 站默认收藏夹写入（默认关闭、支持工具栏显式切换与独立回写；远端失败时保留本地收藏并如实返回错误）。
+  - 实现断点可续传的增量同步与冲突预览：逐页落盘 checkpoint，失败或暂停后从下一页续传不重复拉取；未完成完整分页时禁止计算或执行删除；预览展示新增、远端移除候选、本地自定义字段 vs 远端变更冲突及远端失效项，应用时单事务保留本地自定义字段和稳定 `item_id`。
+  - 实现失效视频批量检测与替换：区分 B 站明确失效码（`-404`/`62002`/`62004`/`62012`）与网络波动（网络失败不误判失效），替换前先对比时长差、分 P、剪辑越界截齐预览与歌词/修订数量，确认后单事务迁移 `local_playlist_items`、`local_favorites`、`track_clips`、`lyrics_cache`、`lyrics_user_drafts` 及 `lyrics_revisions`。
+- 未验证事项：真实 B 站外网账号下默认收藏夹写入（`/x/v3/fav/resource/deal`）、大收藏夹真实翻页及桌面 GUI 点击交互未实测（全部逻辑已通过本地模拟 HTTP 服务与 SQLite 端到端回归覆盖）。
+- 下一项：L05
+
+
+## 2026-12-27 · L05
+
+- 状态：已完成
+- 改动位置：`crates/sonora-shared/src/auth.rs`、`crates/sonora-shared/src/player.rs`、`crates/sonora-bili/src/client.rs`、`crates/sonora-bili/src/auth.rs`、`apps/desktop/src-tauri/src/auth.rs`（新增）、`apps/desktop/src-tauri/src/commands.rs`、`apps/desktop/src-tauri/src/lib.rs`、`apps/desktop/ui/src/lib/ipc.ts`、`apps/desktop/ui/src/store/authStore.ts`、`apps/desktop/ui/src/components/QrLoginModal.tsx`、`apps/desktop/ui/src/components/Sidebar.tsx`、`apps/desktop/ui/src/App.tsx`
+- 验证命令与结果：
+  - `npm.cmd --prefix apps/desktop/ui run build` → 通过（主 JS 694.46 KB，gzip 203.15 KB）
+  - `cargo test --workspace --locked` → 101 通过，0 失败，1 个联网测试跳过（含新增 2 项 L05 回归：`l05_qr_login_prevents_overlapping_polls_cancels_on_close_and_handles_expiry`、`l05_account_lifecycle_local_verified_offline_expired_refresh_logout_and_restart`）
+  - 三项静态审计 → `HIFI_HITS=0 UI_HITS=0 TAURI_HITS=0`；`git diff --check` 通过
+- 变更细节：
+  - 引入 `AuthLifecycleState`（`logged_out`/`local_profile`/`verified`/`offline`/`expired`）与 `AuthSessionSnapshot` 及 `AuthManager` 状态机；`poll_qr` 使用独立临时凭证校验 `/nav`，仅在未取消且 epoch 一致时原子提交钥匙串与 SQLite；通过单调 `epoch` 防止旧账号异步验证/同步回写覆盖新登录或已退出态。
+  - 扫码轮询前后端双重防重叠与关闭即取消：后端按活跃二维码会话设原子在途锁 + `watch` 取消通道（`tokio::select!` 立即中止在途 HTTP 轮询且取消后绝不提交凭证）；前端移除 `setInterval`，改为串行 `setTimeout` + `runId` 守卫，关闭/刷新/卸载立即调用 `auth_qr_cancel`，过期后显式展示过期态与重试按钮。
+  - 启动先以 `local_profile` 瞬时还原本地资料（若无钥匙串凭证则标记 `expired`），后台校验后准确转入 `verified`（含 `cookie_refresh` 提醒态与 `CookieRefreshNeeded` 事件）、`offline`（保留资料与凭证，支持一键重试验证）或 `expired`（清除失效凭证并提示重登）；切换账号与退出均清理远端收藏夹与同步断点，保留本地曲库/剪辑/歌词，重启状态一致。
+- 未验证事项：真实 B 站 App 扫码登录、真实 OS 钥匙串跨进程持久化及桌面 GUI 弹窗交互未在实机外网账号上实测（已通过本地模拟 HTTP 认证服务、`MemoryCredentialStore` 与重启水合测试覆盖全部状态转换）。
+- 下一项：L06
+
+## 2026-12-27 · L06、L07 中断交接
+
+- 本地 agy 执行中途收到 HTTP 429。当前两项均保持未勾选，恢复时先检查工作树，保留已写入的队列、元数据和智能歌单实现。
+- 独立复测 `cargo test --workspace --locked` 在沙箱中出现 Windows STATUS_INVALID_HANDLE，在本机重跑 104 通过、0 失败、1 个联网测试跳过。包括 L06 排序、插入、移除、队列恢复及重启持久化。三项架构检查与 git diff --check 通过。
+- `npm.cmd --prefix apps/desktop/ui run build` 失败。App.tsx 第 1008 行 Sidebar 缺 onSelectSmartPlaylist、onCreateSmartPlaylist、onEditSmartPlaylist、onDeleteSmartPlaylist。先接通实际业务事件、编辑和删除确认、智能歌单列表刷新，检查新弹窗、标签和去重入口，补齐 L07 回归测试。不要以空函数或改成可选属性掩盖问题。复跑前后端验证再勾选两项。
+- 本机记录在 target/agy/handoff-check.log 和 target/agy/handoff-rust.log。下一批仍为 L06、L07，之后按顺序进入 L08。
+
+## 2026-12-27 · Windows x64 本地 Release
+
+- 已修复上条记录中的 Sidebar 构建错误。在 App.tsx 接入智能歌单的选择、创建、编辑、删除确认、列表刷新和分 P 播放。后续 agy 从 L06、L07 的剩余部分接续，仍需检查元数据和批量操作入口、补齐回归并验证桌面交互。
+- `npm.cmd --prefix apps/desktop/ui run build` 和 `cargo build --release --locked -p sonora-desktop` 成功，三项架构审计均为 0。已核对 EXE 与 WebView2Loader.dll 的 x64 架构、内嵌 JS/CSS 文件名及 ZIP 内文件的 SHA-256。没有运行真实桌面会话。
+- 产物为 `target/release/sonora-desktop.exe` 和 `target/release/Sonora-0.1.0-windows-x64.zip`。使用当前工作树及原有版本号，未签名、未发布。
+
+## 2026-12-27 · v0.1.2 曲库启动与播放稳定性
+
+- 改由 Codex 直接开发，停止 agy 等待队列并保留日志。本版合并已完成的 U01、P01–P07、A01–A05，以及现有曲库和账号工作。L06、L07 仍需完成验收。
+- 主窗口改为在注册 AppState 后从原配置创建。曲库和其他启动查询独立完成，增加加载、重试及过期请求保护。Windows 实机启动正式构建，默认歌单显示数量与 SQLite 只读统计一致，曲目操作控件可见，未显示状态缺失、读取失败或空歌单。
+- 输出设备枚举移入后台，解码线程只取已完成的结果。模拟首块内完整 FLAC 和 800 毫秒设备枚举，播放进度在查询期间超过整个 PCM 缓冲时长。尚未对真实网络线路进行对照测试。
+- 前端构建、Rust 全工作区测试（105 通过，1 个联网测试跳过）、三项架构审计、Windows x64 Release 构建通过。已核对压缩包内容、内嵌前端文件和 SHA-256。见[发布说明](releases/v0.1.2.md)。

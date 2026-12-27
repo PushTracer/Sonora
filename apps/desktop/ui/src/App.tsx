@@ -1,28 +1,43 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  AlertCircle,
   CheckSquare,
+  ChevronLeft,
+  ChevronRight,
+  Cloud,
+  CloudOff,
   Command,
+  ExternalLink,
   FolderHeart,
+  FolderSync,
   Link2,
   ListPlus,
+  Loader2,
   Minus,
   Play,
   Plus,
   Search,
+  Sparkles,
   Square,
   Trash2,
+  Wrench,
   X,
 } from "lucide-react";
 import {
-  ipcAuthGetAccount,
+  ipcAuthGetSession,
   ipcAuthLogout,
-  ipcFavDealTrack,
+  ipcAuthVerifySession,
+  ipcFavGetFavoriteState,
   ipcFavListFolders,
+  ipcFavSetSyncRemoteOnHeart,
+  ipcFavToggleHeart,
   ipcPing,
   ipcPlayHistoryList,
+  ipcPlayerGetDeviceStatus,
   ipcPlayerGetQueue,
   ipcPlayerGetSnapshot,
+  ipcPlayerPlayNext,
   ipcPlayerPlayQueue,
   ipcPlayerPlayTrack,
   ipcPlayerTogglePause,
@@ -32,16 +47,26 @@ import {
   ipcPlaylistGetItems,
   ipcPlaylistList,
   ipcPlaylistRemoveItem,
-  ipcResolveBiliInput,
+  ipcPlaylistRemoveItemsBatch,
+  ipcPlaylistRemoveItemsByIds,
+  ipcSmartPlaylistDelete,
+  ipcSmartPlaylistGetItems,
+  ipcSmartPlaylistList,
+  ipcResolveBiliVideo,
   ipcSearchBili,
+  ipcSearchCancel,
   ipcTrackClipListBvids,
   ipcUiSetVisibility,
+  ipcUpdateGetStatus,
   ipcVideoGetParts,
+  isBiliLinkOrId,
+  isCancelledError,
   isTauriEnv,
   startPlaybackTickStream,
   startSpectrumStream,
   startSyncEventStream,
   type LocalPlaylist,
+  type SmartPlaylist,
   type Track,
   type TrackPart,
 } from "./lib/ipc";
@@ -51,11 +76,16 @@ import { useLibraryStore } from "./store/libraryStore";
 import { usePlayerStore } from "./store/playerStore";
 import { useThemeStore } from "./store/themeStore";
 import { useUiStore } from "./store/uiStore";
+import { useUpdateStore } from "./store/updateStore";
 import { hydrateCachedTheme } from "./lib/themeRuntime";
 import { AudioSettingsModal } from "./components/AudioSettingsModal";
 import { ClipEditorModal } from "./components/ClipEditorModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { ImportModal, type ImportModalTab } from "./components/ImportModal";
+import {
+  LibraryMaintenanceModal,
+  type MaintenanceTab,
+} from "./components/LibraryMaintenanceModal";
 import { NowPlaying } from "./components/NowPlaying";
 import { PlayerDock } from "./components/PlayerDock";
 import { QrLoginModal } from "./components/QrLoginModal";
@@ -63,19 +93,30 @@ import { QueueDrawer } from "./components/QueueDrawer";
 import { Sidebar } from "./components/Sidebar";
 import { ThemeStudioModal } from "./components/ThemeStudioModal";
 import { TrackTable, trackToPlayable } from "./components/TrackTable";
+import { SmartPlaylistModal } from "./components/SmartPlaylistModal";
 
 const DEFAULT_LIBRARY_ID = "default_library";
 
 export function App() {
-  const setAccount = useAuthStore((s) => s.setAccount);
+  const setSession = useAuthStore((s) => s.setSession);
+  const setVerifying = useAuthStore((s) => s.setVerifying);
 
-  const folders = useLibraryStore((s) => s.folders);
   const playlists = useLibraryStore((s) => s.playlists);
   const history = useLibraryStore((s) => s.history);
   const selectedPlaylistId = useLibraryStore((s) => s.selectedPlaylistId);
   const playlistTracks = useLibraryStore((s) => s.playlistTracks);
+  const smartPlaylists = useLibraryStore((s) => s.smartPlaylists);
+  const selectedSmartPlaylistId = useLibraryStore((s) => s.selectedSmartPlaylistId);
+  const smartPlaylistTracks = useLibraryStore((s) => s.smartPlaylistTracks);
+  const setSmartPlaylists = useLibraryStore((s) => s.setSmartPlaylists);
+  const setSelectedSmartPlaylistId = useLibraryStore((s) => s.setSelectedSmartPlaylistId);
+  const setSmartPlaylistTracks = useLibraryStore((s) => s.setSmartPlaylistTracks);
   const searchResults = useLibraryStore((s) => s.searchResults);
   const searchQuery = useLibraryStore((s) => s.searchQuery);
+  const searchPage = useLibraryStore((s) => s.searchPage);
+  const searchTotal = useLibraryStore((s) => s.searchTotal);
+  const searchHasMore = useLibraryStore((s) => s.searchHasMore);
+  const searchWarning = useLibraryStore((s) => s.searchWarning);
   const viewMode = useLibraryStore((s) => s.viewMode);
 
   const setFolders = useLibraryStore((s) => s.setFolders);
@@ -90,6 +131,7 @@ export function App() {
   const playbackState = usePlayerStore((s) => s.state);
   const applySnapshot = usePlayerStore((s) => s.applySnapshot);
   const setOptimisticBuffering = usePlayerStore((s) => s.setOptimisticBuffering);
+  const setDeviceStatus = usePlayerStore((s) => s.setDeviceStatus);
   const setQueue = usePlayerStore((s) => s.setQueue);
   const setPalette = usePlayerStore((s) => s.setPalette);
   const setCommandPaletteOpen = usePlayerStore((s) => s.setCommandPaletteOpen);
@@ -109,13 +151,36 @@ export function App() {
   const setEngineStatus = useUiStore((s) => s.setEngineStatus);
   const setErrorToast = useUiStore((s) => s.setErrorToast);
 
+  const updateStatus = useUpdateStore((s) => s.status);
+  const hydrateUpdate = useUpdateStore((s) => s.hydrate);
+  const applyUpdateStatus = useUpdateStore((s) => s.applyStatus);
+  const dismissUpdatePrompt = useUpdateStore((s) => s.dismissPrompt);
+  const openReleasePage = useUpdateStore((s) => s.openReleasePage);
+
   const [query, setQuery] = useState("");
+  const [searching, setSearching] = useState(false);
+  const searchSeqRef = useRef(0);
   const [libraryFilter, setLibraryFilter] = useState("");
   const [expandedParts, setExpandedParts] = useState<Record<string, TrackPart[]>>({});
-  const [favoritedIds, setFavoritedIds] = useState<Set<number>>(new Set());
+  const [localFavoritedBvids, setLocalFavoritedBvids] = useState<Set<string>>(new Set());
+  const [remoteFavoritedBvids, setRemoteFavoritedBvids] = useState<Set<string>>(new Set());
+  const [remoteDefaultFolderTitle, setRemoteDefaultFolderTitle] = useState<string | null>(null);
+  const [syncRemoteOnHeart, setSyncRemoteOnHeart] = useState(false);
   const [clippedBvids, setClippedBvids] = useState<Set<string>>(new Set());
   const [importOpen, setImportOpen] = useState(false);
   const [importTab, setImportTab] = useState<ImportModalTab>("favorites");
+  const [maintenanceOpen, setMaintenanceOpen] = useState(false);
+  const [smartEditor, setSmartEditor] = useState<SmartPlaylist | "new" | null>(null);
+  const librarySeq = useRef(0);
+  const [libraryStatus, setLibraryStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const smartListSeq = useRef(0);
+  const smartItemsSeq = useRef(0);
+  const [maintenanceTab, setMaintenanceTab] = useState<MaintenanceTab>("invalid");
+  const [maintenanceReplaceTarget, setMaintenanceReplaceTarget] = useState<{
+    bvid: string;
+    cid: number;
+    title: string;
+  } | null>(null);
   const [clipTarget, setClipTarget] = useState<{ track: Track; cid: number } | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedPositions, setSelectedPositions] = useState<Set<number>>(new Set());
@@ -143,35 +208,82 @@ export function App() {
     setImportOpen(true);
   };
 
-  const refreshLocalLibrary = async () => {
-    const [acc, localPlaylists, snap, q, clips] = await Promise.all([
-      ipcAuthGetAccount(),
-      ipcPlaylistList(),
-      ipcPlayerGetSnapshot(),
-      ipcPlayerGetQueue(),
-      ipcTrackClipListBvids(),
-    ]);
-    setAccount(acc);
-    setPlaylists(localPlaylists);
-    setClippedBvids(new Set(clips));
-    setViewMode("playlist");
-    if (snap) applySnapshot(snap);
-    if (q) setQueue(q);
-
-    if (localPlaylists.length > 0 && !selectedPlaylistId) {
-      const def =
-        localPlaylists.find((p) => p.is_default || p.id === DEFAULT_LIBRARY_ID) ??
-        localPlaylists[0];
-      setSelectedPlaylistId(def.id);
-      const items = await ipcPlaylistGetItems(def.id);
-      setPlaylistTracks(items);
+  const refreshFavoriteState = async () => {
+    try {
+      const favState = await ipcFavGetFavoriteState();
+      setLocalFavoritedBvids(new Set(favState.local_bvids));
+      setRemoteFavoritedBvids(new Set(favState.remote_bvids));
+      setRemoteDefaultFolderTitle(favState.remote_default_folder?.title ?? null);
+      setSyncRemoteOnHeart(favState.sync_remote_on_heart);
+    } catch {
+      // Ignore transient hydration error in browser preview
     }
+  };
+
+  const refreshSmartPlaylists = async () => {
+    const seq = ++smartListSeq.current;
+    const lists = await ipcSmartPlaylistList();
+    if (seq === smartListSeq.current) setSmartPlaylists(lists);
+  };
+
+  const loadLocalTracks = async (id?: string) => {
+    const seq = ++librarySeq.current;
+    setLibraryStatus("loading");
+    try {
+      let target = id;
+      if (!target) {
+        const lists = await ipcPlaylistList();
+        if (seq !== librarySeq.current) return;
+        setPlaylists(lists);
+        target = lists.find((p) => p.id === selectedPlaylistId)?.id ??
+          lists.find((p) => p.is_default || p.id === DEFAULT_LIBRARY_ID)?.id ?? lists[0]?.id;
+      }
+      if (!target) throw new Error("找不到本地曲库");
+      setSelectedPlaylistId(target);
+      const items = await ipcPlaylistGetItems(target);
+      if (seq !== librarySeq.current) return;
+      setPlaylistTracks(items);
+      setLibraryStatus("ready");
+    } catch (err) {
+      if (seq !== librarySeq.current) return;
+      setLibraryStatus("failed");
+      showError(err);
+    }
+  };
+
+  const refreshLocalLibrary = () => {
+    // Device, account and smart playlist failures must never hide local songs.
+    void loadLocalTracks();
+    void refreshSmartPlaylists().catch(showError);
+    void ipcAuthGetSession().then(setSession).catch(showError);
+    void ipcFavListFolders().then(setFolders).catch(showError);
+    void ipcTrackClipListBvids().then((clips) => setClippedBvids(new Set(clips))).catch(showError);
+    void refreshFavoriteState();
+    void ipcPlayerGetQueue().then((q) => { if (q) setQueue(q); }).catch(showError);
+    void ipcPlayerGetDeviceStatus().then((status) => { if (status) setDeviceStatus(status); }).catch(showError);
+    void ipcPlayerGetSnapshot().then((snap) => {
+      if (snap) {
+        applySnapshot(snap);
+        const code =
+          snap.state === "buffering"
+            ? 1
+            : snap.state === "playing"
+              ? 2
+              : snap.state === "paused"
+                ? 3
+                : snap.state === "error"
+                  ? 4
+                  : 0;
+        publishTick(snap.position_ms, snap.buffered_ms, code);
+      }
+    }).catch(showError);
   };
 
   useEffect(() => {
     const cached = hydrateCachedTheme();
     setActiveTheme(cached);
     void refreshThemes();
+    void hydrateUpdate();
 
     ipcPing()
       .then((res) => setEngineStatus(`${res.engine} v${res.version} (${res.status})`))
@@ -192,10 +304,12 @@ export function App() {
 
     const stopLiveWatch = subscribeLiveTick((frame) => {
       lastTickTs = Date.now();
-      // If binary tick already reports Playing (2) while store is still stuck on Buffering, reconcile immediately.
-      if (frame.state === 2 && usePlayerStore.getState().state === "buffering") {
+      // Reconcile immediately whenever binary tick state diverges from Zustand discrete state
+      // (e.g., buffering -> playing, buffering -> error, playing -> paused on device unplug) (A05).
+      const storeCode = stateToCode(usePlayerStore.getState().state);
+      if (frame.state !== storeCode) {
         const now = Date.now();
-        if (now - lastReconcileTs > 500) {
+        if (now - lastReconcileTs > 350) {
           lastReconcileTs = now;
           void ipcPlayerGetSnapshot().then((snap) => {
             if (snap) applySnapshot(snap);
@@ -228,16 +342,30 @@ export function App() {
         applySnapshot(evt.snapshot);
       } else if (evt.kind === "queue_changed") {
         setQueue(evt.queue);
+      } else if (evt.kind === "device_status_changed") {
+        setDeviceStatus(evt.status);
+        if (!evt.status.available && evt.status.error_message) {
+          showToast(evt.status.error_message);
+        }
       } else if (evt.kind === "theme_changed") {
         setActiveTheme(evt.theme);
+      } else if (evt.kind === "update_changed") {
+        applyUpdateStatus(evt.status);
       } else if (evt.kind === "quality_fallback") {
         showToast(`当前曲目无 FLAC，已回退至 ${evt.codec_label}`);
+      } else if (evt.kind === "account_session_changed") {
+        setSession(evt.session);
+        void refreshFavoriteState();
+        void ipcFavListFolders().then(setFolders);
+      } else if (evt.kind === "favorite_state_changed") {
+        void refreshFavoriteState();
       } else if (evt.kind === "cookie_refresh_needed") {
-        showToast("B 站登录凭证即将过期，建议重新扫码登录");
+        showToast("B 站登录凭证即将过期，建议在左下角点击重新扫码刷新");
       } else if (evt.kind === "notice") {
         showToast(evt.message);
       } else if (evt.kind === "folders_synced") {
         void ipcFavListFolders().then(setFolders);
+        void refreshFavoriteState();
       }
     }).then((fn) => {
       stopSync = fn;
@@ -246,12 +374,28 @@ export function App() {
     const syncOnRestore = () => {
       lastTickTs = Date.now();
       void ipcUiSetVisibility(true);
-      void Promise.all([ipcPlayerGetSnapshot(), ipcPlayerGetQueue()]).then(([snap, q]) => {
+      void Promise.all([
+        ipcPlayerGetSnapshot(),
+        ipcPlayerGetQueue(),
+        ipcUpdateGetStatus(),
+        ipcPlayerGetDeviceStatus(),
+        ipcAuthGetSession(),
+        ipcFavGetFavoriteState(),
+      ]).then(([snap, q, upd, devStatus, authSess, favState]) => {
         if (snap) {
           applySnapshot(snap);
           publishTick(snap.position_ms, snap.buffered_ms, stateToCode(snap.state));
         }
         if (q) setQueue(q);
+        if (upd) applyUpdateStatus(upd);
+        if (devStatus) setDeviceStatus(devStatus);
+        if (authSess) setSession(authSess);
+        if (favState) {
+          setLocalFavoritedBvids(new Set(favState.local_bvids));
+          setRemoteFavoritedBvids(new Set(favState.remote_bvids));
+          setRemoteDefaultFolderTitle(favState.remote_default_folder?.title ?? null);
+          setSyncRemoteOnHeart(favState.sync_remote_on_heart);
+        }
       });
     };
 
@@ -296,8 +440,10 @@ export function App() {
       }
       if (e.key === "Escape") {
         if (inInput) return;
-        if (clipTarget) setClipTarget(null);
+        if (smartEditor) setSmartEditor(null);
+        else if (clipTarget) setClipTarget(null);
         else if (pickerEntries) setPickerEntries(null);
+        else if (maintenanceOpen) setMaintenanceOpen(false);
         else if (importOpen) setImportOpen(false);
         else if (themeStudioOpen) setThemeStudioOpen(false);
         else if (commandPaletteOpen) setCommandPaletteOpen(false);
@@ -312,7 +458,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [clipTarget, pickerEntries, themeStudioOpen, commandPaletteOpen, importOpen, nowPlayingOpen, settingsOpen, setThemeStudioOpen, setCommandPaletteOpen, setNowPlayingOpen, setSettingsOpen]);
+  }, [smartEditor, clipTarget, pickerEntries, maintenanceOpen, themeStudioOpen, commandPaletteOpen, importOpen, nowPlayingOpen, settingsOpen, setThemeStudioOpen, setCommandPaletteOpen, setNowPlayingOpen, setSettingsOpen]);
 
   const resolveAndPlayTrack = async (track: Track, part?: TrackPart, explicitCid?: number) => {
     try {
@@ -457,6 +603,20 @@ export function App() {
     }
   };
 
+  const handlePlayNext = async (track: Track, part?: TrackPart, trackIndex?: number) => {
+    try {
+      const playable = trackToPlayable(track, part);
+      if (!part && typeof trackIndex === "number") {
+        const entry = filteredEntries[trackIndex];
+        if (entry && entry.cid > 0) playable.cid = entry.cid;
+      }
+      await ipcPlayerPlayNext(playable);
+      showToast(`已将「${playable.part_title || playable.title}」设为下一首播放`);
+    } catch (err) {
+      showError(err);
+    }
+  };
+
   const handleToggleExpand = async (track: Track) => {
     if (expandedParts[track.bvid]) {
       setExpandedParts((prev) => {
@@ -474,36 +634,79 @@ export function App() {
     }
   };
 
-  const handleToggleFavorite = async (track: Track) => {
-    const defaultFolder = folders.find((f) => f.kind === "created");
-    if (!defaultFolder) {
-      showToast("点击「加入歌单」即可保存至你的音乐歌单");
-      return;
-    }
-    const isFav = favoritedIds.has(track.aid);
+  const handleToggleFavorite = async (track: Track, trackIndex?: number) => {
+    const cid = typeof trackIndex === "number" ? filteredEntries[trackIndex]?.cid ?? 0 : 0;
     try {
-      await ipcFavDealTrack(
-        track.aid,
-        isFav ? [] : [defaultFolder.media_id],
-        isFav ? [defaultFolder.media_id] : [],
-      );
-      setFavoritedIds((prev) => {
+      const res = await ipcFavToggleHeart(track.bvid, cid, track.aid);
+      setLocalFavoritedBvids((prev) => {
         const next = new Set(prev);
-        if (isFav) next.delete(track.aid);
-        else next.add(track.aid);
+        if (res.local_favorited) next.add(res.bvid);
+        else next.delete(res.bvid);
         return next;
       });
+      if (res.remote_favorited !== null) {
+        setRemoteFavoritedBvids((prev) => {
+          const next = new Set(prev);
+          if (res.remote_favorited) next.add(res.bvid);
+          else next.delete(res.bvid);
+          return next;
+        });
+      }
+      if (res.remote_error) {
+        showToast(
+          `${res.local_favorited ? "已本地收藏" : "已取消本地收藏"}，但 B 站默认夹写入失败：${res.remote_error}`,
+        );
+      } else if (res.remote_attempted && res.remote_folder_title) {
+        showToast(
+          res.local_favorited
+            ? `已收藏并同步写入 B 站「${res.remote_folder_title}」`
+            : `已取消本地收藏并移出 B 站「${res.remote_folder_title}」`,
+        );
+      }
     } catch (err) {
       showError(err);
     }
   };
 
-  const handleAddToPlaylist = async (track: Track, part?: TrackPart) => {
+  const handleToggleSyncRemoteOnHeart = async () => {
+    const next = !syncRemoteOnHeart;
+    setSyncRemoteOnHeart(next);
+    try {
+      await ipcFavSetSyncRemoteOnHeart(next);
+      showToast(
+        next
+          ? "已开启：点击爱心将同时写入 B 站默认收藏夹"
+          : "已切换：点击爱心仅保存本地收藏，不写入 B 站远端",
+      );
+    } catch (err) {
+      setSyncRemoteOnHeart(!next);
+      showError(err);
+    }
+  };
+
+  const handleVerifySession = async () => {
+    setVerifying(true);
+    try {
+      const next = await ipcAuthVerifySession();
+      setSession(next);
+      await refreshFavoriteState();
+      if (next.state === "verified") {
+        showToast("账号在线验证通过");
+      } else if (next.status_message) {
+        showToast(next.status_message);
+      }
+    } catch (err) {
+      showError(err);
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const handleAddToPlaylist = async (track: Track, part?: TrackPart, trackIndex?: number) => {
     try {
       let cid = part?.cid ?? 0;
-      if (cid <= 0 && viewMode === "playlist") {
-        const hit = playlistTracks.find((pt) => pt.track.bvid === track.bvid);
-        if (hit && hit.cid > 0) cid = hit.cid;
+      if (cid <= 0 && typeof trackIndex === "number") {
+        cid = filteredEntries[trackIndex]?.cid ?? 0;
       }
       setPickerEntries([
         { bvid: track.bvid, cid, custom_title: part?.part_title ?? track.title },
@@ -554,11 +757,16 @@ export function App() {
 
   const handleBatchRemoveSelected = async () => {
     if (!selectedPlaylistId || selectedPositions.size === 0) return;
-    const desc = Array.from(selectedPositions).sort((a, b) => b - a);
+    const positions = Array.from(selectedPositions);
+    const stableIds = playlistTracks
+      .filter((pt) => selectedPositions.has(pt.position))
+      .map((pt) => pt.item_id)
+      .filter((id): id is string => Boolean(id && id.trim()));
     try {
-      for (const pos of desc) {
-        await ipcPlaylistRemoveItem(selectedPlaylistId, pos);
-      }
+      const removed =
+        stableIds.length === positions.length
+          ? await ipcPlaylistRemoveItemsByIds(selectedPlaylistId, stableIds)
+          : await ipcPlaylistRemoveItemsBatch(selectedPlaylistId, positions);
       const [items, pls] = await Promise.all([
         ipcPlaylistGetItems(selectedPlaylistId),
         ipcPlaylistList(),
@@ -567,7 +775,7 @@ export function App() {
       setPlaylists(pls);
       setSelectedPositions(new Set());
       setSelectionMode(false);
-      showToast(`已移出 ${desc.length} 首曲目`);
+      showToast(`已移出 ${removed.length} 首曲目`);
     } catch (err) {
       showError(err);
     }
@@ -596,6 +804,8 @@ export function App() {
       ipcPlaylistGetItems(playlist.id),
     ]);
     setPlaylists(pls);
+    librarySeq.current++;
+    setLibraryStatus("ready");
     setSelectedPlaylistId(playlist.id);
     setPlaylistTracks(items);
     setLibraryFilter("");
@@ -603,16 +813,35 @@ export function App() {
   };
 
   const handleSelectPlaylist = async (id: string) => {
-    setSelectedPlaylistId(id);
     setLibraryFilter("");
     setSelectionMode(false);
     setSelectedPositions(new Set());
-    try {
-      const items = await ipcPlaylistGetItems(id);
-      setPlaylistTracks(items);
-    } catch (err) {
-      showError(err);
+    await loadLocalTracks(id);
+  };
+
+  const selectSmartPlaylist = async (id: string) => {
+    const seq = ++smartItemsSeq.current;
+    setSelectedSmartPlaylistId(id);
+    setSmartPlaylistTracks([]);
+    setLibraryFilter("");
+    setSelectionMode(false);
+    setSelectedPositions(new Set());
+    const items = await ipcSmartPlaylistGetItems(id);
+    const current = useLibraryStore.getState();
+    if (seq === smartItemsSeq.current && current.viewMode === "smart" && current.selectedSmartPlaylistId === id) {
+      setSmartPlaylistTracks(items);
     }
+  };
+
+  const deleteSmartPlaylist = async (id: string) => {
+    const list = smartPlaylists.find((p) => p.id === id);
+    if (!list || !window.confirm(`删除智能歌单「${list.title}」？曲库中的歌曲会保留。`)) return;
+    await ipcSmartPlaylistDelete(id);
+    const current = useLibraryStore.getState();
+    if (current.viewMode === "smart" && current.selectedSmartPlaylistId === id) {
+      await handleSelectPlaylist(current.selectedPlaylistId ?? DEFAULT_LIBRARY_ID);
+    }
+    await refreshSmartPlaylists();
   };
 
   const handleSelectHistory = async () => {
@@ -623,41 +852,88 @@ export function App() {
 
   const handleLogout = async () => {
     await ipcAuthLogout();
-    setAccount(null);
+    setSession({
+      state: "logged_out",
+      account: null,
+      has_credentials: false,
+      needs_cookie_refresh: false,
+      cookie_refresh_timestamp: null,
+      last_verified_at: null,
+      status_message: null,
+    });
     setFolders([]);
+    setRemoteFavoritedBvids(new Set());
+    setRemoteDefaultFolderTitle(null);
+    showToast("已退出登录并清除钥匙串与远端收藏缓存（本地曲库、剪辑与歌词已保留）");
   };
 
-  const handleSearchOrResolve = async (keywordInput: string) => {
+  const handleCancelMainSearch = () => {
+    searchSeqRef.current += 1;
+    setSearching(false);
+    void ipcSearchCancel("main");
+  };
+
+  const handleSearchOrResolve = async (keywordInput: string, page = 1) => {
     const trimmed = keywordInput.trim();
     if (!trimmed) return;
+    const seq = ++searchSeqRef.current;
     setQuery(trimmed);
+    setSearching(true);
     try {
-      if (/^(BV|av|https?:\/\/|b23\.tv)/i.test(trimmed)) {
-        const resolved = await ipcResolveBiliInput(trimmed);
-        if (resolved.kind === "bvid") {
-          const { track, parts } = await ipcVideoGetParts(resolved.bvid);
-          setSearchResults([track], trimmed);
-          if (parts.length > 0) {
-            await resolveAndPlayTrack(track, parts[0]);
-          }
+      if (page === 1 && isBiliLinkOrId(trimmed)) {
+        const resolved = await ipcResolveBiliVideo(trimmed);
+        if (searchSeqRef.current !== seq) return;
+        setSearchResults([resolved.track], trimmed, {
+          page: 1,
+          total: 1,
+          hasMore: false,
+          warning: resolved.warning,
+        });
+        if (resolved.parts.length > 0) {
+          setExpandedParts((prev) => ({
+            ...prev,
+            [resolved.track.bvid]: resolved.parts,
+          }));
+        }
+        if (resolved.page_out_of_range) {
+          showToast(resolved.warning ?? "指定分 P 超出范围，请从展开的分 P 列表中选择");
           return;
         }
+        if (resolved.selected_part) {
+          await resolveAndPlayTrack(resolved.track, resolved.selected_part);
+        } else {
+          await resolveAndPlayTrack(resolved.track);
+        }
+        return;
       }
-      const res = await ipcSearchBili(trimmed, 1);
-      setSearchResults(res.items, trimmed);
+      const targetPage = Math.max(1, page);
+      const res = await ipcSearchBili(trimmed, targetPage, "main");
+      if (searchSeqRef.current !== seq) return;
+      setSearchResults(res.items, trimmed, {
+        page: res.page,
+        total: res.total,
+        hasMore: res.has_more,
+        warning: null,
+      });
     } catch (err) {
+      if (searchSeqRef.current !== seq || isCancelledError(err)) return;
       showError(err);
+    } finally {
+      if (searchSeqRef.current === seq) {
+        setSearching(false);
+      }
     }
   };
 
   const activePlaylist = playlists.find((p) => p.id === selectedPlaylistId);
+  const displayedItems = viewMode === "smart" ? smartPlaylistTracks : playlistTracks;
   const rawDisplayedTracks: Track[] = useMemo(
-    () => (viewMode === "search" ? searchResults : playlistTracks.map((i) => i.track)),
-    [viewMode, searchResults, playlistTracks],
+    () => (viewMode === "search" ? searchResults : displayedItems.map((i) => i.track)),
+    [viewMode, searchResults, displayedItems],
   );
   const rawDisplayedCids = useMemo(
-    () => (viewMode === "playlist" ? playlistTracks.map((i) => i.cid) : undefined),
-    [viewMode, playlistTracks],
+    () => (viewMode === "playlist" || viewMode === "smart" ? displayedItems.map((i) => i.cid) : undefined),
+    [viewMode, displayedItems],
   );
 
   const filteredEntries = useMemo(() => {
@@ -682,8 +958,8 @@ export function App() {
     [filteredEntries],
   );
   const displayedCids = useMemo(
-    () => (viewMode === "playlist" ? filteredEntries.map((e) => e.cid) : undefined),
-    [viewMode, filteredEntries],
+    () => (rawDisplayedCids ? filteredEntries.map((e) => e.cid) : undefined),
+    [rawDisplayedCids, filteredEntries],
   );
 
   const selectedIndices = useMemo(() => {
@@ -699,7 +975,9 @@ export function App() {
       ? `搜索: ${searchQuery}`
       : viewMode === "history"
         ? "最近播放"
-        : activePlaylist?.title ?? "自建曲库";
+        : viewMode === "smart"
+          ? smartPlaylists.find((p) => p.id === selectedSmartPlaylistId)?.title ?? "智能歌单"
+          : activePlaylist?.title ?? "自建曲库";
 
   const win = isTauriEnv() ? getCurrentWindow() : null;
 
@@ -779,10 +1057,16 @@ export function App() {
         <Sidebar
           onOpenImport={openImport}
           onSelectPlaylist={(id) => void handleSelectPlaylist(id)}
+          onSelectSmartPlaylist={(id) => void selectSmartPlaylist(id).catch(showError)}
+          onCreateSmartPlaylist={() => setSmartEditor("new")}
+          onEditSmartPlaylist={setSmartEditor}
+          onDeleteSmartPlaylist={(id) => void deleteSmartPlaylist(id).catch(showError)}
           onCreatePlaylist={(title) =>
             void ipcPlaylistCreate(title, "")
               .then(async (pl) => {
                 setPlaylists(await ipcPlaylistList());
+                librarySeq.current++;
+                setLibraryStatus("ready");
                 setSelectedPlaylistId(pl.id);
                 setPlaylistTracks([]);
               })
@@ -794,13 +1078,13 @@ export function App() {
                 const pls = await ipcPlaylistList();
                 setPlaylists(pls);
                 if (selectedPlaylistId === id) {
-                  setSelectedPlaylistId(pls[0]?.id ?? null);
-                  setPlaylistTracks(pls[0] ? await ipcPlaylistGetItems(pls[0].id) : []);
+                  await loadLocalTracks(pls[0]?.id);
                 }
               })
               .catch(showError)
           }
           onSelectHistory={() => void handleSelectHistory()}
+          onVerifySession={() => void handleVerifySession()}
           onLogout={() => void handleLogout()}
         />
 
@@ -809,7 +1093,7 @@ export function App() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              void handleSearchOrResolve(query);
+              void handleSearchOrResolve(query, 1);
             }}
             className="mb-4 flex items-center gap-3"
           >
@@ -822,17 +1106,35 @@ export function App() {
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜索 B 站音乐，或直接粘贴 BV 号 / 链接 / b23.tv…"
+                placeholder="搜索 B 站音乐，或直接粘贴 BV / av / 完整链接 / b23.tv（支持 ?p=N）…"
                 className="w-full rounded-xl border border-white/10 bg-white/[0.05] py-2 pl-10 pr-4 text-sm text-white placeholder-white/35 outline-none transition focus:border-indigo-400/60 focus:bg-white/[0.08]"
               />
             </div>
-            <button
-              type="submit"
-              className="rounded-xl border border-white/12 bg-white/[0.08] px-4 py-2 text-xs font-medium text-white/90 transition hover:bg-white/15"
-            >
-              搜索 / 直达
-            </button>
+            {searching ? (
+              <button
+                type="button"
+                onClick={handleCancelMainSearch}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/20 px-4 py-2 text-xs font-medium text-rose-100 transition hover:bg-rose-500/30"
+              >
+                <Loader2 size={12} className="animate-spin" />
+                取消搜索
+              </button>
+            ) : (
+              <button
+                type="submit"
+                className="rounded-xl border border-white/12 bg-white/[0.08] px-4 py-2 text-xs font-medium text-white/90 transition hover:bg-white/15"
+              >
+                搜索 / 直达
+              </button>
+            )}
           </form>
+
+          {viewMode === "search" && searchWarning && (
+            <div className="mb-3 flex items-center gap-2 rounded-xl border border-amber-400/35 bg-amber-500/15 px-3.5 py-2 text-xs text-amber-100">
+              <AlertCircle size={14} className="shrink-0 text-amber-300" />
+              <span className="flex-1">{searchWarning}</span>
+            </div>
+          )}
 
           <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
             <div>
@@ -840,11 +1142,37 @@ export function App() {
               <p className="mt-0.5 text-xs text-white/45 tabular-nums">
                 {viewMode === "history"
                   ? `${history.length} 条播放记录`
-                  : libraryFilter.trim()
-                    ? `筛选显示 ${displayedTracks.length} / ${rawDisplayedTracks.length} 首曲目`
-                    : `${rawDisplayedTracks.length} 首曲目`}
+                  : viewMode === "search"
+                    ? `第 ${searchPage} 页 · 显示 ${displayedTracks.length} 首${searchTotal > rawDisplayedTracks.length ? ` / 共约 ${searchTotal} 条` : ""}`
+                    : libraryFilter.trim()
+                      ? `筛选显示 ${displayedTracks.length} / ${rawDisplayedTracks.length} 首曲目`
+                      : `${rawDisplayedTracks.length} 首曲目`}
               </p>
             </div>
+
+            {viewMode === "search" && (searchPage > 1 || searchHasMore) && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={searching || searchPage <= 1}
+                  onClick={() => void handleSearchOrResolve(searchQuery, searchPage - 1)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/[0.05] px-2.5 py-1.5 text-xs text-white/80 hover:bg-white/10 disabled:opacity-35"
+                >
+                  <ChevronLeft size={13} />
+                  上一页
+                </button>
+                <span className="px-1.5 text-xs text-white/55 tabular-nums">第 {searchPage} 页</span>
+                <button
+                  type="button"
+                  disabled={searching || !searchHasMore}
+                  onClick={() => void handleSearchOrResolve(searchQuery, searchPage + 1)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/[0.05] px-2.5 py-1.5 text-xs text-white/80 hover:bg-white/10 disabled:opacity-35"
+                >
+                  下一页
+                  <ChevronRight size={13} />
+                </button>
+              </div>
+            )}
 
             {viewMode !== "history" && rawDisplayedTracks.length > 0 && (
               <div className="flex flex-wrap items-center gap-2">
@@ -855,21 +1183,66 @@ export function App() {
                   className="w-44 rounded-lg border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs text-white placeholder-white/35 outline-none focus:border-indigo-400/60"
                 />
                 {viewMode === "playlist" && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectionMode((v) => !v);
-                      setSelectedPositions(new Set());
-                    }}
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs transition ${
-                      selectionMode
-                        ? "border-sky-400/45 bg-sky-500/20 text-sky-100"
-                        : "border-white/12 bg-white/[0.04] text-white/70 hover:bg-white/10"
-                    }`}
-                  >
-                    <CheckSquare size={12} />
-                    {selectionMode ? "退出整理" : "批量整理"}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleSyncRemoteOnHeart()}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                        syncRemoteOnHeart
+                          ? "border-sky-400/45 bg-sky-500/20 text-sky-100"
+                          : "border-white/12 bg-white/[0.04] text-white/65 hover:bg-white/10"
+                      }`}
+                      title={
+                        syncRemoteOnHeart
+                          ? `当前点击爱心会同时写入 B 站默认夹${remoteDefaultFolderTitle ? `（${remoteDefaultFolderTitle}）` : ""}`
+                          : "当前点击爱心仅保存为本地收藏，不写入 B 站远端"
+                      }
+                    >
+                      {syncRemoteOnHeart ? <Cloud size={12} /> : <CloudOff size={12} />}
+                      {syncRemoteOnHeart ? "爱心同步 B 站" : "爱心仅本地"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMaintenanceReplaceTarget(null);
+                        setMaintenanceTab("sync");
+                        setMaintenanceOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/[0.04] px-2.5 py-1.5 text-xs text-white/70 transition hover:bg-white/10"
+                      title="B 站收藏夹增量同步、分页续传与冲突预览"
+                    >
+                      <FolderSync size={12} />
+                      增量同步
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMaintenanceReplaceTarget(null);
+                        setMaintenanceTab("invalid");
+                        setMaintenanceOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/[0.04] px-2.5 py-1.5 text-xs text-white/70 transition hover:bg-white/10"
+                      title="批量检测失效视频并替换（保留剪辑与歌词映射）"
+                    >
+                      <Wrench size={12} />
+                      失效检测
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectionMode((v) => !v);
+                        setSelectedPositions(new Set());
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                        selectionMode
+                          ? "border-sky-400/45 bg-sky-500/20 text-sky-100"
+                          : "border-white/12 bg-white/[0.04] text-white/70 hover:bg-white/10"
+                      }`}
+                    >
+                      <CheckSquare size={12} />
+                      {selectionMode ? "退出整理" : "批量整理"}
+                    </button>
+                  </>
                 )}
               </div>
             )}
@@ -973,6 +1346,21 @@ export function App() {
                 ))
               )}
             </div>
+          ) : viewMode === "smart" && rawDisplayedTracks.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center text-sm text-white/60">
+              暂无符合智能歌单规则的曲目
+            </div>
+          ) : (viewMode === "playlist" || viewMode === "folder") && libraryStatus !== "ready" ? (
+            <div role="status" className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-white/75">
+              {libraryStatus === "loading" ? "正在读取本地曲库…" : (
+                <>
+                  本地曲库读取失败
+                  <button type="button" className="glass-card rounded-lg px-4 py-2" onClick={() => void loadLocalTracks()}>
+                    重新加载
+                  </button>
+                </>
+              )}
+            </div>
           ) : rawDisplayedTracks.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center px-4 text-center">
               <h2 className="text-base font-semibold text-white/88">歌单是空的，选择你喜欢的方式引入音乐</h2>
@@ -1017,7 +1405,9 @@ export function App() {
               currentCid={currentTrack?.cid ?? null}
               currentPartTitle={currentTrack?.part_title ?? null}
               playbackState={playbackState}
-              favoritedIds={favoritedIds}
+              localFavoritedBvids={localFavoritedBvids}
+              remoteFavoritedBvids={remoteFavoritedBvids}
+              syncRemoteOnHeart={syncRemoteOnHeart}
               expandedParts={expandedParts}
               clippedBvids={clippedBvids}
               selectionMode={selectionMode && viewMode === "playlist"}
@@ -1035,15 +1425,20 @@ export function App() {
               onPlayTrack={(_, i) => void handlePlayFromList(displayedTracks, i, displayedCids)}
               onPlayPart={(t, p) => void handlePlayPart(t, p)}
               onToggleExpand={(t) => void handleToggleExpand(t)}
-              onToggleFavorite={(t) => void handleToggleFavorite(t)}
+              onToggleFavorite={(t, idx) => void handleToggleFavorite(t, idx)}
               onFindAlternative={(t) => void handleSearchOrResolve(t.title)}
-              onAddPartToPlaylist={(t, p) => void handleAddToPlaylist(t, p)}
-              onEditClip={(t, explicitCid) => {
+              onReplaceInvalid={(t, idx) => {
+                const cid = typeof idx === "number" ? filteredEntries[idx]?.cid ?? 0 : 0;
+                setMaintenanceReplaceTarget({ bvid: t.bvid, cid, title: t.title });
+                setMaintenanceTab("invalid");
+                setMaintenanceOpen(true);
+              }}
+              onAddPartToPlaylist={(t, p, idx) => void handleAddToPlaylist(t, p, idx)}
+              onPlayNext={(t, p, idx) => void handlePlayNext(t, p, idx)}
+              onEditClip={(t, explicitCid, idx) => {
                 const cid =
                   explicitCid ??
-                  (viewMode === "playlist"
-                    ? playlistTracks.find((pt) => pt.track.bvid === t.bvid)?.cid ?? 0
-                    : 0);
+                  (typeof idx === "number" ? filteredEntries[idx]?.cid ?? 0 : 0);
                 setClipTarget({ track: t, cid });
               }}
               onRemoveItem={
@@ -1091,6 +1486,57 @@ export function App() {
           {errorToast}
         </div>
       )}
+
+      {/* Non-intrusive App Update Banner (U01) */}
+      {updateStatus?.should_prompt &&
+        updateStatus.status === "available" &&
+        updateStatus.latest_version && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="glass-dock fixed bottom-24 right-5 z-[65] w-80 rounded-2xl border border-indigo-400/35 p-4 text-xs shadow-2xl"
+            style={{ background: "var(--surface-modal)" }}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-white">
+                <Sparkles size={13} className="shrink-0 text-indigo-300" />
+                <span>
+                  发现新版本 v{updateStatus.current_version} → v{updateStatus.latest_version}
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="稍后提醒"
+                onClick={() => void dismissUpdatePrompt()}
+                className="rounded-full p-0.5 text-white/45 hover:bg-white/10 hover:text-white"
+              >
+                <X size={13} />
+              </button>
+            </div>
+            {updateStatus.notes && (
+              <p className="mt-2 line-clamp-4 whitespace-pre-line break-words text-[11px] leading-relaxed text-white/70">
+                {updateStatus.notes}
+              </p>
+            )}
+            <div className="mt-3 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => void dismissUpdatePrompt()}
+                className="rounded-lg border border-white/12 px-2.5 py-1 text-[11px] text-white/70 hover:bg-white/10 hover:text-white"
+              >
+                稍后提醒
+              </button>
+              <button
+                type="button"
+                onClick={() => void openReleasePage()}
+                className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/85 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
+              >
+                <ExternalLink size={11} />
+                查看发布页
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* Library picker popover modal */}
       {pickerEntries && (
@@ -1158,7 +1604,9 @@ export function App() {
       {/* Overlays & Modals */}
       <QueueDrawer />
       <NowPlaying />
-      <CommandPalette onPlayTrack={(t) => void resolveAndPlayTrack(t)} />
+      <CommandPalette
+        onPlayTrack={(t, part, cid) => void resolveAndPlayTrack(t, part, cid)}
+      />
       <AudioSettingsModal />
       <ThemeStudioModal onNotice={showToast} onError={showError} />
       <ClipEditorModal
@@ -1166,14 +1614,9 @@ export function App() {
         track={clipTarget?.track ?? null}
         cid={clipTarget?.cid ?? 0}
         onClose={() => setClipTarget(null)}
-        onSaved={(bvid, hasClip) => {
-          setClippedBvids((prev) => {
-            const next = new Set(prev);
-            if (hasClip) next.add(bvid);
-            else next.delete(bvid);
-            return next;
-          });
-          showToast(hasClip ? "已保存时间码截取，下次播放将自动生效" : "已恢复完整视频播放");
+        onSaved={(_bvid, hasClip) => {
+          void ipcTrackClipListBvids().then((bvids) => setClippedBvids(new Set(bvids)));
+          showToast(hasClip ? "已保存时间码截取，下次播放将自动生效" : "已清除所选作用域的时间码截取");
         }}
         onError={showError}
       />
@@ -1183,6 +1626,26 @@ export function App() {
         playlists={playlists}
         onClose={() => setImportOpen(false)}
         onImported={(pl) => void handleImported(pl)}
+        onError={showError}
+      />
+      <SmartPlaylistModal
+        open={smartEditor !== null}
+        editing={smartEditor === "new" ? null : smartEditor}
+        onClose={() => setSmartEditor(null)}
+        onSaved={(saved) => {
+          void refreshSmartPlaylists().catch(showError);
+          void selectSmartPlaylist(saved.id).catch(showError);
+        }}
+        onError={showError}
+      />
+      <LibraryMaintenanceModal
+        open={maintenanceOpen}
+        initialTab={maintenanceTab}
+        activePlaylist={activePlaylist ?? null}
+        initialReplaceTarget={maintenanceReplaceTarget}
+        onClose={() => setMaintenanceOpen(false)}
+        onLibraryChanged={() => void refreshLocalLibrary()}
+        onNotice={showToast}
         onError={showError}
       />
       <QrLoginModal

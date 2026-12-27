@@ -3,7 +3,7 @@ use serde::{Serialize, Serializer};
 use thiserror::Error;
 
 /// Unified error type returned by core crates and Tauri commands.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum SonoraError {
     #[error("network error: {0}")]
     Network(String),
@@ -41,6 +41,9 @@ pub enum SonoraError {
     #[error("not found: {0}")]
     NotFound(String),
 
+    #[error("request cancelled")]
+    Cancelled,
+
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -60,6 +63,7 @@ impl SonoraError {
             Self::Decode(_) => "decode",
             Self::InvalidInput(_) => "invalid_input",
             Self::NotFound(_) => "not_found",
+            Self::Cancelled => "cancelled",
             Self::Internal(_) => "internal",
         }
     }
@@ -68,6 +72,35 @@ impl SonoraError {
         match self {
             Self::Api { code, .. } => Some(*code),
             _ => None,
+        }
+    }
+
+    /// Classifies an error into a user-facing / recovery-machine `PlaybackErrorKind` (A02).
+    pub fn playback_error_kind(&self) -> crate::PlaybackErrorKind {
+        use crate::PlaybackErrorKind;
+        match self {
+            Self::AuthRequired | Self::QrExpired => PlaybackErrorKind::AuthExpired,
+            Self::Api { code, .. } => match *code {
+                -101 | -111 | -401 | -403 | 401 | 403 => PlaybackErrorKind::AuthExpired,
+                -404 | -10403 | 62002 | 62004 | -400 => PlaybackErrorKind::QualityUnavailable,
+                -412 | -352 => PlaybackErrorKind::NetworkOffline,
+                _ => PlaybackErrorKind::Unknown,
+            },
+            Self::NotFound(_) => PlaybackErrorKind::QualityUnavailable,
+            Self::Cancelled => PlaybackErrorKind::Cancelled,
+            Self::Decode(_) => PlaybackErrorKind::DecodeCorrupted,
+            Self::Network(_) | Self::RateLimited { .. } => PlaybackErrorKind::NetworkOffline,
+            Self::Audio(msg) => {
+                let lower = msg.to_ascii_lowercase();
+                if lower.contains("cancel") {
+                    PlaybackErrorKind::Cancelled
+                } else if lower.contains("device") || lower.contains("output") {
+                    PlaybackErrorKind::DeviceUnavailable
+                } else {
+                    PlaybackErrorKind::Unknown
+                }
+            }
+            _ => PlaybackErrorKind::Unknown,
         }
     }
 }

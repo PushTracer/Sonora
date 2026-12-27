@@ -16,6 +16,23 @@ export interface AccountInfo {
   updated_at: number;
 }
 
+export type AuthLifecycleState =
+  | "logged_out"
+  | "local_profile"
+  | "verified"
+  | "offline"
+  | "expired";
+
+export interface AuthSessionSnapshot {
+  state: AuthLifecycleState;
+  account: AccountInfo | null;
+  has_credentials: boolean;
+  needs_cookie_refresh: boolean;
+  cookie_refresh_timestamp: number | null;
+  last_verified_at: number | null;
+  status_message: string | null;
+}
+
 export interface QrSession {
   qrcode_key: string;
   url: string;
@@ -26,6 +43,7 @@ export type QrPollStatus =
   | { status: "waiting" }
   | { status: "scanned" }
   | { status: "expired" }
+  | { status: "cancelled" }
   | { status: "success"; account: AccountInfo };
 
 export interface ColorPalette {
@@ -38,6 +56,7 @@ export interface ColorPalette {
 export interface FavFolder {
   media_id: number;
   owner_mid: number;
+  account_mid?: number;
   kind: "created" | "collected" | "season";
   title: string;
   intro: string;
@@ -45,6 +64,7 @@ export interface FavFolder {
   cover_hash: string | null;
   media_count: number;
   is_private: boolean;
+  is_default?: boolean;
   sort_order: number;
   synced_at: number;
 }
@@ -89,18 +109,182 @@ export interface LocalPlaylist {
   updated_at: number;
 }
 
-export interface LocalPlaylistTrackView {
-  position: number;
+export interface LocalPlaylistItem {
+  item_id?: string;
+  playlist_id: string;
+  bvid: string;
+  cid: number;
+  segment_id?: string | null;
   custom_title: string | null;
+  custom_artist?: string | null;
+  custom_album?: string | null;
+  custom_cover_hash?: string | null;
+  tags?: string[];
+  position: number;
+  added_at: number;
+}
+
+export interface LocalPlaylistTrackView {
+  item_id?: string;
+  position: number;
+  segment_id?: string | null;
+  custom_title: string | null;
+  custom_artist?: string | null;
+  custom_album?: string | null;
+  custom_cover_hash?: string | null;
+  tags?: string[];
   added_at: number;
   cid: number;
   track: Track;
 }
 
 export interface ImportPlaylistItem {
+  item_id?: string | null;
   track: Track;
   cid: number;
+  segment_id?: string | null;
   custom_title: string | null;
+  custom_artist?: string | null;
+  custom_album?: string | null;
+  custom_cover_hash?: string | null;
+  tags?: string[];
+}
+
+export type LocalLibrarySortBy =
+  | "added_at_desc"
+  | "added_at_asc"
+  | "play_count_desc"
+  | "play_count_asc"
+  | "owner_name_asc"
+  | "owner_name_desc";
+
+export interface LocalLibrarySearchQuery {
+  query?: string;
+  playlist_id?: string | null;
+  artist?: string | null;
+  owner_name?: string | null;
+  part?: string | null;
+  tag?: string | null;
+  album?: string | null;
+  sort_by?: LocalLibrarySortBy;
+  page?: number;
+  page_size?: number;
+}
+
+export interface LocalLibrarySearchHit {
+  item_id: string;
+  playlist_id: string;
+  playlist_title: string;
+  position: number;
+  cid: number;
+  segment_id: string | null;
+  custom_title: string | null;
+  custom_artist: string | null;
+  custom_album: string | null;
+  custom_cover_hash?: string | null;
+  tags: string[];
+  part_title: string | null;
+  part_num: number | null;
+  added_at: number;
+  play_count: number;
+  track: Track;
+}
+
+export interface LocalLibrarySearchResult {
+  items: LocalLibrarySearchHit[];
+  total: number;
+  page: number;
+  page_size: number;
+  has_more: boolean;
+  elapsed_ms: number;
+}
+
+export interface PlaylistItemMetadataPatch {
+  custom_title: string | null;
+  custom_artist: string | null;
+  custom_album: string | null;
+  custom_cover_hash: string | null;
+  tags: string[];
+}
+
+export interface CustomCoverUploadResult {
+  cover_hash: string;
+  palette: ColorPalette | null;
+}
+
+export interface TagSummary {
+  tag: string;
+  count: number;
+}
+
+export interface DuplicateGroup {
+  group_key: string;
+  playlist_id: string;
+  playlist_title: string;
+  bvid: string;
+  cid: number;
+  segment_id: string | null;
+  clip_signature: string;
+  recommended_keep_item_id: string;
+  items: LocalPlaylistTrackView[];
+}
+
+export interface DuplicateMergeResult {
+  playlist_id: string;
+  kept_item: LocalPlaylistItem;
+  previous_kept_item: LocalPlaylistItem;
+  removed_items: LocalPlaylistItem[];
+}
+
+export type SmartPlaylistMatchMode = "all" | "any";
+
+export type SmartRuleField =
+  | "title"
+  | "artist"
+  | "album"
+  | "owner_name"
+  | "tag"
+  | "playlist_id"
+  | "duration_sec"
+  | "play_count"
+  | "added_within_days"
+  | "has_clip"
+  | "is_favorited"
+  | "is_multi_part";
+
+export type SmartRuleOp =
+  | "contains"
+  | "not_contains"
+  | "equals"
+  | "not_equals"
+  | "gt"
+  | "gte"
+  | "lt"
+  | "lte"
+  | "is_true"
+  | "is_false";
+
+export interface SmartPlaylistRule {
+  field: SmartRuleField;
+  op: SmartRuleOp;
+  value: string;
+}
+
+export interface SmartPlaylistRuleSet {
+  match_mode: SmartPlaylistMatchMode;
+  rules: SmartPlaylistRule[];
+}
+
+export interface SmartPlaylist {
+  id: string;
+  title: string;
+  description: string;
+  rule_set: SmartPlaylistRuleSet;
+  sort_by: LocalLibrarySortBy;
+  limit_count: number | null;
+  matched_count: number;
+  created_at: number;
+  updated_at: number;
 }
 
 export interface FolderPreviewPage {
@@ -108,6 +292,160 @@ export interface FolderPreviewPage {
   page: number;
   has_more: boolean;
 }
+
+export interface FavoriteStateSnapshot {
+  local_bvids: string[];
+  remote_default_folder: FavFolder | null;
+  remote_bvids: string[];
+  sync_remote_on_heart: boolean;
+  account_mid: number | null;
+}
+
+export interface HeartToggleResult {
+  bvid: string;
+  local_favorited: boolean;
+  remote_attempted: boolean;
+  remote_favorited: boolean | null;
+  remote_error: string | null;
+  remote_folder_title: string | null;
+}
+
+export type FavSyncCheckpointStatus = "in_progress" | "paused" | "failed" | "completed";
+
+export interface FavSyncCheckpoint {
+  account_mid: number;
+  media_id: number;
+  kind: FavFolder["kind"];
+  target_playlist_id: string | null;
+  last_completed_page: number;
+  has_more: boolean;
+  staged_count: number;
+  status: FavSyncCheckpointStatus;
+  last_error: string | null;
+  updated_at: number;
+}
+
+export interface SyncMetadataConflict {
+  item_id: string | null;
+  bvid: string;
+  local_title: string;
+  remote_title: string;
+  local_custom_title: string | null;
+  local_custom_artist: string | null;
+  local_custom_album: string | null;
+  local_tags: string[];
+  remote_is_invalid: boolean;
+  local_is_invalid: boolean;
+}
+
+export interface SyncRemovedCandidate {
+  item_id: string | null;
+  bvid: string;
+  cid: number;
+  title: string;
+  owner_name: string;
+  has_local_custom_fields: boolean;
+  has_clips: boolean;
+  has_lyrics: boolean;
+}
+
+export interface FavSyncPreview {
+  account_mid: number;
+  media_id: number;
+  kind: FavFolder["kind"];
+  folder_title: string;
+  target_playlist_id: string | null;
+  complete: boolean;
+  loaded_pages: number;
+  total_staged: number;
+  has_more: boolean;
+  last_error: string | null;
+  to_add: FolderTrackItem[];
+  remote_removed: SyncRemovedCandidate[];
+  metadata_conflicts: SyncMetadataConflict[];
+  invalid_remote: FolderTrackItem[];
+}
+
+export interface FavSyncApplyOptions {
+  media_id: number;
+  target_playlist_id: string | null;
+  add_new: boolean;
+  remove_missing_from_playlist: boolean;
+  preserve_local_custom_fields: boolean;
+  skip_invalid_new?: boolean;
+}
+
+export interface FavSyncApplyResult {
+  media_id: number;
+  added_count: number;
+  removed_count: number;
+  updated_count: number;
+  preserved_custom_count: number;
+  deletion_skipped_incomplete: boolean;
+}
+
+export interface PlaylistSyncLinkInfo {
+  account_mid: number;
+  media_id: number;
+  kind: FavFolder["kind"];
+  folder_title: string;
+  last_synced_at: number;
+}
+
+export interface InvalidTrackEntry {
+  bvid: string;
+  cid: number;
+  title: string;
+  owner_name: string;
+  duration_sec: number;
+  playlist_ids: string[];
+  item_ids: string[];
+  has_clips: boolean;
+  has_lyrics: boolean;
+  reason: string;
+}
+
+export interface InvalidScanReport {
+  scanned_count: number;
+  invalid_items: InvalidTrackEntry[];
+  check_failed_bvids: string[];
+}
+
+export interface TrackReplacementPreview {
+  old_bvid: string;
+  old_cid: number;
+  old_title: string;
+  old_duration_sec: number;
+  new_track: Track;
+  new_parts: TrackPart[];
+  selected_part: TrackPart | null;
+  page_out_of_range: boolean;
+  page_warning: string | null;
+  duration_diff_sec: number;
+  affected_playlist_items: number;
+  existing_clip_segments: TrackClipSegment[];
+  migrated_clip_segments: TrackClipSegment[];
+  clip_clamped_warning: boolean;
+  has_default_clip: boolean;
+  has_lyrics_cache: boolean;
+  has_lyrics_user_draft: boolean;
+  lyrics_revisions_count: number;
+}
+
+export interface TrackReplacementResult {
+  old_bvid: string;
+  old_cid: number;
+  new_bvid: string;
+  new_cid: number;
+  updated_items_count: number;
+  migrated_clips_count: number;
+  migrated_lyrics_entries: number;
+  migrated_lyrics_drafts: number;
+  migrated_lyrics_revisions: number;
+  clip_clamped: boolean;
+}
+
+export type ClipScope = "part" | "default" | "all_video";
 
 export interface TrackClipSegment {
   start_ms: number;
@@ -139,6 +477,17 @@ export interface LyricsEntry {
   content: string;
   offset_ms: number;
   updated_at: number;
+}
+
+export interface LyricsRevision {
+  id: number;
+  track_key: string;
+  source: string;
+  format: string;
+  content: string;
+  offset_ms: number;
+  note: string;
+  created_at: number;
 }
 
 export interface LyricsCandidate {
@@ -179,6 +528,34 @@ export type PlayMode = "sequential" | "repeat_one" | "repeat_all" | "shuffle";
 
 export type PlaybackState = "idle" | "buffering" | "playing" | "paused" | "error";
 
+export type PlaybackErrorKind =
+  | "network_offline"
+  | "auth_expired"
+  | "quality_unavailable"
+  | "decode_corrupted"
+  | "device_unavailable"
+  | "cancelled"
+  | "unknown";
+
+export type LoudnessMode = "track" | "album";
+
+export interface AudioDeviceInfo {
+  id: string;
+  name: string;
+  is_default: boolean;
+  sample_rate: number | null;
+  channels: number | null;
+}
+
+export interface AudioDeviceStatus {
+  selected_device: string | null;
+  active_device_name: string | null;
+  sample_rate: number | null;
+  channels: number | null;
+  available: boolean;
+  error_message: string | null;
+}
+
 export interface PlayableTrack {
   bvid: string;
   aid: number;
@@ -203,6 +580,7 @@ export interface PlaybackSnapshot {
   muted: boolean;
   current_track: PlayableTrack | null;
   error_message: string | null;
+  error_kind?: PlaybackErrorKind | null;
 }
 
 export interface QueueSnapshot {
@@ -230,10 +608,15 @@ export interface AppSettings {
   close_to_tray: boolean;
   crossfade_secs: number;
   loudness_norm: boolean;
+  loudness_target_lufs?: number;
+  loudness_mode?: LoudnessMode;
   volume: number;
   eq: EqSettings;
   perf_monitor_enabled: boolean;
   active_theme_id?: string;
+  skip_on_error?: boolean;
+  output_device_name?: string | null;
+  sync_remote_favorite_on_heart?: boolean;
 }
 
 export type ThemeAppearance = "dark" | "light";
@@ -336,14 +719,112 @@ export type ResolvedBiliInput =
   | { kind: "bvid"; bvid: string; page: number | null }
   | { kind: "aid"; aid: number; page: number | null };
 
+export interface ResolvedBiliVideo {
+  input: ResolvedBiliInput;
+  track: Track;
+  parts: TrackPart[];
+  requested_page: number | null;
+  selected_part: TrackPart | null;
+  page_out_of_range: boolean;
+  warning: string | null;
+}
+
+/**
+ * Shared client-side detector for BV / AV IDs, full Bilibili URLs, `b23.tv` short links,
+ * and share text containing any of them (keeps Main Search, Ctrl+K, and Import consistent).
+ */
+export function isBiliLinkOrId(input: string): boolean {
+  const trimmed = input.trim();
+  if (!trimmed) return false;
+  return (
+    /\bBV[0-9A-Za-z]{10}\b/i.test(trimmed) ||
+    /\bav\d+\b/i.test(trimmed) ||
+    /(?:https?:\/\/)?(?:(?:www|m)\.)?bilibili\.com\/[^\s]+/i.test(trimmed) ||
+    /(?:https?:\/\/)?(?:www\.)?b23\.tv\/[0-9A-Za-z._~:/?#[\]@!$&'()*+,;=%-]+/i.test(trimmed)
+  );
+}
+
+/**
+ * Splits batch-pasted links/IDs/share text into individual resolvable items without
+ * corrupting share text titles that contain spaces alongside a URL.
+ */
+export function extractBiliTokens(raw: string): string[] {
+  const results: string[] = [];
+  const lines = raw
+    .split(/[\r\n,;，；]+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const tokenRe =
+    /(?:https?:\/\/)?(?:(?:www|m)\.)?(?:bilibili\.com|b23\.tv)\/[^\s\u3000)]+|\bBV[0-9A-Za-z]{10}(?:[?&]p=-?\d+|\s+p=?\d+)?|\bav\d+(?:[?&]p=-?\d+|\s+p=?\d+)?/gi;
+
+  for (const line of lines) {
+    const matches = line.match(tokenRe);
+    if (matches && matches.length > 0) {
+      for (const m of matches) {
+        const cleaned = m.replace(/[)\]》】.。]+$/, "").trim();
+        if (cleaned) results.push(cleaned);
+      }
+    } else if (line) {
+      results.push(line);
+    }
+  }
+  return results;
+}
+
+export function isCancelledError(err: unknown): boolean {
+  if (typeof err === "object" && err !== null && "kind" in err) {
+    return (err as { kind?: unknown }).kind === "cancelled";
+  }
+  return false;
+}
+
+export type UpdateCheckStatus =
+  | "idle"
+  | "checking"
+  | "current"
+  | "available"
+  | "unavailable"
+  | "error";
+
+export type UpdateErrorKind =
+  | "offline"
+  | "timeout"
+  | "rate_limited"
+  | "no_release"
+  | "server_error"
+  | "invalid_payload"
+  | "payload_too_large"
+  | "storage_corrupted"
+  | "network";
+
+export interface UpdateStatusSnapshot {
+  enabled: boolean;
+  current_version: string;
+  status: UpdateCheckStatus;
+  latest_version: string | null;
+  notes: string | null;
+  last_success_at: number | null;
+  last_attempt_at: number | null;
+  error_kind: UpdateErrorKind | null;
+  error_message: string | null;
+  should_prompt: boolean;
+  preferences_corrupted: boolean;
+  release_page_url: string;
+}
+
 export type SyncEvent =
   | { kind: "folders_synced"; count: number }
   | { kind: "folder_tracks_synced"; media_id: number; count: number }
   | { kind: "account_updated"; is_logged_in: boolean; is_vip: boolean }
+  | { kind: "account_session_changed"; session: AuthSessionSnapshot }
+  | { kind: "favorite_state_changed" }
   | { kind: "quality_fallback"; track_key: string; codec_label: string }
   | { kind: "playback_changed"; snapshot: PlaybackSnapshot }
   | { kind: "queue_changed"; queue: QueueSnapshot }
+  | { kind: "device_status_changed"; status: AudioDeviceStatus }
   | { kind: "theme_changed"; theme: ThemeManifest }
+  | { kind: "update_changed"; status: UpdateStatusSnapshot }
   | { kind: "cookie_refresh_needed" }
   | { kind: "notice"; level: string; message: string };
 
@@ -368,21 +849,71 @@ export function sonoraCoverUrl(hash: string | null, size: 256 | 800 = 256): stri
 
 export async function ipcPing(): Promise<PingResponse> {
   if (!isTauriEnv()) {
-    return { status: "browser-preview", version: "0.1.0", engine: "mock" };
+    return { status: "browser-preview", version: "0.1.2", engine: "mock" };
   }
   return invoke<PingResponse>("ping");
 }
 
-// ---- Auth ----
+// ---- Auth (L05) ----
 export const ipcAuthGetAccount = () =>
   isTauriEnv() ? invoke<AccountInfo | null>("auth_get_account") : Promise.resolve(null);
+export const ipcAuthGetSession = (): Promise<AuthSessionSnapshot> =>
+  isTauriEnv()
+    ? invoke<AuthSessionSnapshot>("auth_get_session")
+    : Promise.resolve({
+        state: "logged_out",
+        account: null,
+        has_credentials: false,
+        needs_cookie_refresh: false,
+        cookie_refresh_timestamp: null,
+        last_verified_at: null,
+        status_message: null,
+      });
+export const ipcAuthVerifySession = (): Promise<AuthSessionSnapshot> =>
+  isTauriEnv() ? invoke<AuthSessionSnapshot>("auth_verify_session") : ipcAuthGetSession();
 export const ipcAuthQrGenerate = () => invoke<QrSession>("auth_qr_generate");
 export const ipcAuthQrPoll = (qrcodeKey: string) =>
   invoke<QrPollStatus>("auth_qr_poll", { qrcodeKey });
+export const ipcAuthQrCancel = () =>
+  isTauriEnv() ? invoke<void>("auth_qr_cancel") : Promise.resolve();
 export const ipcAuthLogout = () =>
   isTauriEnv() ? invoke<void>("auth_logout") : Promise.resolve();
 
-// ---- Favorite folders ----
+// ---- Favorite folders, local/remote hearts & incremental sync (L04) ----
+export const ipcFavGetFavoriteState = (): Promise<FavoriteStateSnapshot> =>
+  isTauriEnv()
+    ? invoke<FavoriteStateSnapshot>("fav_get_favorite_state")
+    : Promise.resolve({
+        local_bvids: [],
+        remote_default_folder: null,
+        remote_bvids: [],
+        sync_remote_on_heart: false,
+        account_mid: null,
+      });
+export const ipcFavSetSyncRemoteOnHeart = (enabled: boolean) =>
+  invoke<void>("fav_set_sync_remote_on_heart", { enabled });
+export const ipcFavToggleHeart = (
+  bvid: string,
+  cid = 0,
+  aid = 0,
+  syncRemote?: boolean,
+) =>
+  invoke<HeartToggleResult>("fav_toggle_heart", {
+    bvid,
+    cid,
+    aid,
+    syncRemote: syncRemote ?? null,
+  });
+export const ipcFavToggleRemoteDefault = (
+  bvid: string,
+  aid = 0,
+  desired?: boolean,
+) =>
+  invoke<HeartToggleResult>("fav_toggle_remote_default", {
+    bvid,
+    aid,
+    desired: desired ?? null,
+  });
 export const ipcFavListFolders = () =>
   isTauriEnv() ? invoke<FavFolder[]>("fav_list_folders") : Promise.resolve([]);
 export const ipcFavFetchRemoteFolders = () =>
@@ -396,6 +927,72 @@ export const ipcFavPreviewRemoteFolderPage = (
 ) =>
   invoke<FolderPreviewPage>("fav_preview_remote_folder_page", { mediaId, kind, page });
 export const ipcFavSyncNow = () => invoke<FavFolder[]>("fav_sync_now");
+export const ipcFavSyncFolderIncremental = (
+  mediaId: number,
+  kind: FavFolder["kind"],
+  folderTitle: string,
+  targetPlaylistId: string | null = null,
+  reset = false,
+  maxPages?: number,
+) =>
+  invoke<FavSyncPreview>("fav_sync_folder_incremental", {
+    mediaId,
+    kind,
+    folderTitle,
+    targetPlaylistId,
+    reset,
+    maxPages: maxPages ?? null,
+  });
+export const ipcFavSyncGetCheckpoint = (mediaId: number) =>
+  invoke<FavSyncCheckpoint | null>("fav_sync_get_checkpoint", { mediaId });
+export const ipcFavSyncApplyPreview = (options: FavSyncApplyOptions) =>
+  invoke<FavSyncApplyResult>("fav_sync_apply_preview", { options });
+export const ipcFavSyncDiscardCheckpoint = (mediaId: number) =>
+  invoke<void>("fav_sync_discard_checkpoint", { mediaId });
+export const ipcPlaylistSetSyncLink = (
+  playlistId: string,
+  mediaId: number,
+  kind: FavFolder["kind"],
+  folderTitle: string,
+) =>
+  invoke<void>("playlist_set_sync_link", { playlistId, mediaId, kind, folderTitle });
+export const ipcPlaylistGetSyncLink = (playlistId: string) =>
+  isTauriEnv()
+    ? invoke<PlaylistSyncLinkInfo | null>("playlist_get_sync_link", { playlistId })
+    : Promise.resolve(null);
+export const ipcLibraryScanInvalidTracks = (
+  playlistId: string | null = null,
+  checkRemote = true,
+) =>
+  invoke<InvalidScanReport>("library_scan_invalid_tracks", { playlistId, checkRemote });
+export const ipcLibraryPreviewReplaceTrack = (
+  oldBvid: string,
+  oldCid: number,
+  newInput: string,
+  explicitNewCid?: number | null,
+) =>
+  invoke<TrackReplacementPreview>("library_preview_replace_track", {
+    oldBvid,
+    oldCid,
+    newInput,
+    explicitNewCid: explicitNewCid ?? null,
+  });
+export const ipcLibraryReplaceTrack = (
+  oldBvid: string,
+  oldCid: number,
+  newInput: string,
+  explicitNewCid?: number | null,
+  migrateClips = true,
+  migrateLyrics = true,
+) =>
+  invoke<TrackReplacementResult>("library_replace_track", {
+    oldBvid,
+    oldCid,
+    newInput,
+    explicitNewCid: explicitNewCid ?? null,
+    migrateClips,
+    migrateLyrics,
+  });
 export const ipcFavGetFolderTracks = (mediaId: number, syncRemote: boolean) =>
   isTauriEnv()
     ? invoke<FolderTrackItem[]>("fav_get_folder_tracks", { mediaId, syncRemote })
@@ -438,6 +1035,102 @@ export const ipcPlaylistRename = (id: string, title: string) =>
   invoke<void>("playlist_rename", { id, title });
 export const ipcPlaylistRemoveItem = (playlistId: string, position: number) =>
   invoke<void>("playlist_remove_item", { playlistId, position });
+export const ipcPlaylistRemoveItemsBatch = (playlistId: string, positions: number[]) =>
+  invoke<LocalPlaylistItem[]>("playlist_remove_items_batch", { playlistId, positions });
+export const ipcPlaylistRemoveItemsByIds = (playlistId: string, itemIds: string[]) =>
+  invoke<LocalPlaylistItem[]>("playlist_remove_items_by_ids", { playlistId, itemIds });
+export const ipcPlaylistRestoreItems = (playlistId: string, items: LocalPlaylistItem[]) =>
+  invoke<void>("playlist_restore_items", { playlistId, items });
+export const ipcPlaylistUpdateItemMetadata = (
+  itemId: string,
+  patch: PlaylistItemMetadataPatch,
+) => invoke<LocalPlaylistItem>("playlist_update_item_metadata", { itemId, patch });
+export const ipcLibraryUploadCustomCover = (bytes: number[]) =>
+  invoke<CustomCoverUploadResult>("library_upload_custom_cover", { bytes });
+export const ipcLibraryBatchUpdateTags = (
+  itemIds: string[],
+  addTags: string[],
+  removeTags: string[],
+) => invoke<number>("library_batch_update_tags", { itemIds, addTags, removeTags });
+export const ipcLibraryListTags = (playlistId?: string | null) =>
+  isTauriEnv()
+    ? invoke<TagSummary[]>("library_list_tags", { playlistId: playlistId ?? null })
+    : Promise.resolve([]);
+export const ipcLibraryDetectDuplicates = (playlistId?: string | null) =>
+  isTauriEnv()
+    ? invoke<DuplicateGroup[]>("library_detect_duplicates", { playlistId: playlistId ?? null })
+    : Promise.resolve([]);
+export const ipcLibraryMergeDuplicates = (
+  playlistId: string,
+  keepItemId: string,
+  removeItemIds: string[],
+  mergeMetadata = true,
+) =>
+  invoke<DuplicateMergeResult>("library_merge_duplicates", {
+    playlistId,
+    keepItemId,
+    removeItemIds,
+    mergeMetadata,
+  });
+
+// ---- Smart playlists ----
+export const ipcSmartPlaylistList = () =>
+  isTauriEnv() ? invoke<SmartPlaylist[]>("smart_playlist_list") : Promise.resolve([]);
+export const ipcSmartPlaylistCreate = (
+  title: string,
+  description: string,
+  ruleSet: SmartPlaylistRuleSet,
+  sortBy: LocalLibrarySortBy,
+  limitCount: number | null,
+) =>
+  invoke<SmartPlaylist>("smart_playlist_create", {
+    title,
+    description,
+    ruleSet,
+    sortBy,
+    limitCount,
+  });
+export const ipcSmartPlaylistUpdate = (
+  id: string,
+  title: string,
+  description: string,
+  ruleSet: SmartPlaylistRuleSet,
+  sortBy: LocalLibrarySortBy,
+  limitCount: number | null,
+) =>
+  invoke<SmartPlaylist>("smart_playlist_update", {
+    id,
+    title,
+    description,
+    ruleSet,
+    sortBy,
+    limitCount,
+  });
+export const ipcSmartPlaylistDelete = (id: string) =>
+  invoke<void>("smart_playlist_delete", { id });
+export const ipcSmartPlaylistGetItems = (id: string) =>
+  invoke<LocalPlaylistTrackView[]>("smart_playlist_get_items", { id });
+export const ipcSmartPlaylistPreview = (
+  ruleSet: SmartPlaylistRuleSet,
+  sortBy: LocalLibrarySortBy,
+  limitCount: number | null,
+) =>
+  invoke<LocalPlaylistTrackView[]>("smart_playlist_preview", {
+    ruleSet,
+    sortBy,
+    limitCount,
+  });
+export const ipcLibrarySearchLocal = (query: LocalLibrarySearchQuery) =>
+  isTauriEnv()
+    ? invoke<LocalLibrarySearchResult>("library_search_local", { query })
+    : Promise.resolve({
+        items: [],
+        total: 0,
+        page: query.page ?? 1,
+        page_size: query.page_size ?? 24,
+        has_more: false,
+        elapsed_ms: 0,
+      });
 export const ipcPlaylistImportItems = (
   playlistId: string | null,
   newTitle: string | null,
@@ -457,10 +1150,20 @@ export const ipcPlayerPlayTrack = (track: PlayableTrack, startMs = 0) =>
 export const ipcPlayerPlayQueue = (tracks: PlayableTrack[], startIndex: number) =>
   invoke<void>("player_play_queue", { tracks, startIndex });
 export const ipcPlayerJumpQueue = (index: number) => invoke<void>("player_jump_queue", { index });
+export const ipcPlayerReorderQueue = (fromIndex: number, toIndex: number) =>
+  invoke<void>("player_reorder_queue", { fromIndex, toIndex });
+export const ipcPlayerRemoveQueueItem = (index: number) =>
+  invoke<void>("player_remove_queue_item", { index });
+export const ipcPlayerPlayNext = (track: PlayableTrack) =>
+  invoke<void>("player_play_next", { track });
+export const ipcPlayerClearQueue = () => invoke<void>("player_clear_queue");
 export const ipcPlayerTogglePause = () => invoke<void>("player_toggle_pause");
 export const ipcPlayerResume = () => invoke<void>("player_resume");
 export const ipcPlayerNext = () => invoke<void>("player_next");
 export const ipcPlayerPrev = () => invoke<void>("player_prev");
+export const ipcPlayerRetry = () => invoke<void>("player_retry");
+export const ipcPlayerSetSkipOnError = (enabled: boolean) =>
+  invoke<void>("player_set_skip_on_error", { enabled });
 export const ipcPlayerSeek = (positionMs: number) =>
   invoke<void>("player_seek", { positionMs: Math.max(0, Math.round(positionMs)) });
 export const ipcPlayerSetVolume = (volume: number) => invoke<void>("player_set_volume", { volume });
@@ -471,21 +1174,50 @@ export const ipcPlayerSetQualityPref = (pref: AudioQualityPref) =>
 export const ipcPlayerSetEq = (eq: EqSettings) => invoke<void>("player_set_eq", { eq });
 export const ipcPlayerSetLoudnessNorm = (enabled: boolean) =>
   invoke<void>("player_set_loudness_norm", { enabled });
+export const ipcPlayerSetLoudnessConfig = (
+  enabled: boolean,
+  targetLufs: number,
+  mode: LoudnessMode,
+) => invoke<void>("player_set_loudness_config", { enabled, targetLufs, mode });
+export const ipcPlayerListOutputDevices = (): Promise<AudioDeviceInfo[]> =>
+  isTauriEnv() ? invoke<AudioDeviceInfo[]>("player_list_output_devices") : Promise.resolve([]);
+export const ipcPlayerGetDeviceStatus = (): Promise<AudioDeviceStatus | null> =>
+  isTauriEnv() ? invoke<AudioDeviceStatus>("player_get_device_status") : Promise.resolve(null);
+export const ipcPlayerSetOutputDevice = (deviceName: string | null) =>
+  invoke<AudioDeviceStatus>("player_set_output_device", { deviceName });
 export const ipcPlayerSetCrossfade = (secs: number) =>
   invoke<void>("player_set_crossfade", { secs });
-export const ipcPlayerSetClipBypass = (bypass: boolean) =>
-  invoke<void>("player_set_clip_bypass", { bypass });
+export const ipcPlayerSetClipBypass = (
+  bypass: boolean,
+  bvid?: string | null,
+  cid?: number | null,
+) =>
+  invoke<void>("player_set_clip_bypass", {
+    bypass,
+    bvid: bvid ?? null,
+    cid: cid ?? null,
+  });
 
 // ---- Track clips ----
-export const ipcTrackClipGet = (bvid: string, cid: number) =>
-  invoke<TrackClip | null>("track_clip_get", { bvid, cid });
+export const ipcTrackClipGet = (bvid: string, cid: number, exactOnly = false) =>
+  invoke<TrackClip | null>("track_clip_get", { bvid, cid, exactOnly });
 export const ipcTrackClipSave = (
   bvid: string,
   cid: number,
   segments: TrackClipSegment[],
-) => invoke<TrackClip>("track_clip_save", { bvid, cid, segments });
-export const ipcTrackClipDelete = (bvid: string, cid: number) =>
-  invoke<void>("track_clip_delete", { bvid, cid });
+  maxDurationMs?: number | null,
+) =>
+  invoke<TrackClip>("track_clip_save", {
+    bvid,
+    cid,
+    segments,
+    maxDurationMs: maxDurationMs ?? null,
+  });
+export const ipcTrackClipDelete = (
+  bvid: string,
+  cid: number,
+  scope?: ClipScope,
+) => invoke<void>("track_clip_delete", { bvid, cid, scope: scope ?? null });
 export const ipcTrackClipListBvids = () =>
   isTauriEnv() ? invoke<string[]>("track_clip_list_bvids") : Promise.resolve([]);
 export const ipcPlayerGetSnapshot = () =>
@@ -498,10 +1230,16 @@ export const ipcPlayHistoryList = (limit = 50) =>
   isTauriEnv() ? invoke<PlayHistoryEntry[]>("play_history_list", { limit }) : Promise.resolve([]);
 
 // ---- Search & video ----
-export const ipcSearchBili = (keyword: string, page = 1) =>
-  invoke<SearchResultPage>("search_bili", { keyword, page });
+export const ipcSearchBili = (keyword: string, page = 1, scope?: string) =>
+  invoke<SearchResultPage>("search_bili", { keyword, page, scope: scope ?? null });
+export const ipcSearchCancel = (scope?: string) =>
+  isTauriEnv()
+    ? invoke<void>("search_cancel", { scope: scope ?? null })
+    : Promise.resolve();
 export const ipcResolveBiliInput = (input: string) =>
   invoke<ResolvedBiliInput>("resolve_bili_input", { input });
+export const ipcResolveBiliVideo = (input: string) =>
+  invoke<ResolvedBiliVideo>("resolve_bili_video", { input });
 export const ipcVideoGetParts = (bvid: string) =>
   invoke<{ track: Track; parts: TrackPart[] }>("video_get_parts", { bvid });
 
@@ -514,14 +1252,25 @@ export const ipcLyricsGet = (
   forceRefresh = false,
 ) =>
   invoke<LyricsEntry>("lyrics_get", { bvid, cid, title, ownerName, forceRefresh });
+export const ipcLyricsPreviewRefresh = (
+  bvid: string,
+  cid: number,
+  title: string,
+  ownerName: string,
+) =>
+  invoke<LyricsCandidate[]>("lyrics_preview_refresh", { bvid, cid, title, ownerName });
 export const ipcLyricsSearchCandidates = (query: string, artist?: string) =>
   invoke<LyricsCandidate[]>("lyrics_search_candidates", { query, artist: artist ?? null });
 export const ipcLyricsSelectCandidate = (trackKey: string, candidate: LyricsCandidate) =>
   invoke<LyricsEntry>("lyrics_select_candidate", { trackKey, candidate });
 export const ipcLyricsSetOffset = (trackKey: string, offsetMs: number) =>
   invoke<void>("lyrics_set_offset", { trackKey, offsetMs });
-export const ipcLyricsImportLrc = (trackKey: string, content: string) =>
-  invoke<LyricsEntry>("lyrics_import_lrc", { trackKey, content });
+export const ipcLyricsImportLrc = (trackKey: string, content: string, note?: string) =>
+  invoke<LyricsEntry>("lyrics_import_lrc", { trackKey, content, note: note ?? null });
+export const ipcLyricsListRevisions = (trackKey: string) =>
+  invoke<LyricsRevision[]>("lyrics_list_revisions", { trackKey });
+export const ipcLyricsRestoreRevision = (trackKey: string, revisionId: number) =>
+  invoke<LyricsEntry>("lyrics_restore_revision", { trackKey, revisionId });
 
 // ---- Settings / Cache / Visibility ----
 export const ipcSettingsGetAll = () => invoke<AppSettings>("settings_get_all");
@@ -571,6 +1320,18 @@ export const ipcThemeCatalogFetch = () =>
     : Promise.resolve({ items: [], warnings: [] });
 export const ipcThemeInstallFromUrl = (url: string, applyImmediately = true) =>
   invoke<ThemeManifest>("theme_install_from_url", { url, applyImmediately });
+
+// ---- App Auto-Update Check (U01) ----
+export const ipcUpdateGetStatus = (): Promise<UpdateStatusSnapshot | null> =>
+  isTauriEnv() ? invoke<UpdateStatusSnapshot>("update_get_status") : Promise.resolve(null);
+export const ipcUpdateSetEnabled = (enabled: boolean) =>
+  invoke<UpdateStatusSnapshot>("update_set_enabled", { enabled });
+export const ipcUpdateCheckNow = () =>
+  invoke<UpdateStatusSnapshot>("update_check_now");
+export const ipcUpdateDismissPrompt = () =>
+  invoke<UpdateStatusSnapshot>("update_dismiss_prompt");
+export const ipcUpdateOpenReleasePage = () =>
+  invoke<string>("update_open_release_page");
 
 function toDataView(raw: unknown): DataView | null {
   if (raw instanceof ArrayBuffer) {

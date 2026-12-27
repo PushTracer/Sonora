@@ -2,6 +2,8 @@
 
 > Quick-start engineering reference for AI coding agents and human contributors working on **Sonora** (`d:\workspace\Sonora`).
 
+For the full development roadmap, implementation notes, tests and local Antigravity CLI handoff, see [docs/development/README.md](docs/development/README.md). Track task status in [TASKS.md](docs/development/TASKS.md) and evidence in [PROGRESS.md](docs/development/PROGRESS.md).
+
 ## 1. Project Overview & Tech Stack
 - **Product**: Desktop Bilibili audio player featuring streaming fMP4 playback, timecode clipping, default/custom music libraries, lyrics (CC subtitles + LRCLIB/Netease + manual editor), WebGL2 mesh backdrop, custom Liquid Glass tray popup, and a floating performance monitor.
 - **Stack**:

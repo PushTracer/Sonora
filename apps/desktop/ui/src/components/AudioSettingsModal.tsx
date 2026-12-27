@@ -1,24 +1,41 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { HardDrive, Palette, Trash2, X } from "lucide-react";
+import {
+  ExternalLink,
+  HardDrive,
+  Headphones,
+  Palette,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   ipcCacheClear,
   ipcCacheGetStats,
   ipcPerfMonitorSetOpen,
+  ipcPlayerGetDeviceStatus,
+  ipcPlayerListOutputDevices,
   ipcPlayerSetCrossfade,
   ipcPlayerSetEq,
-  ipcPlayerSetLoudnessNorm,
+  ipcPlayerSetLoudnessConfig,
+  ipcPlayerSetOutputDevice,
   ipcPlayerSetQualityPref,
+  ipcPlayerSetSkipOnError,
   ipcSettingsGetAll,
   ipcSettingsUpdate,
   type AppSettings,
+  type AudioDeviceInfo,
+  type AudioDeviceStatus,
   type AudioQualityPref,
   type CacheStats,
   type EqSettings,
+  type LoudnessMode,
 } from "../lib/ipc";
 import { SPRING_FLUID } from "../lib/motion";
 import { usePlayerStore } from "../store/playerStore";
 import { useThemeStore } from "../store/themeStore";
+import { useUpdateStore } from "../store/updateStore";
 
 const EQ_PRESETS: Array<{ label: string; gains: number[] }> = [
   { label: "平坦", gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
@@ -34,32 +51,189 @@ const QUALITY_OPTIONS: Array<{ value: AudioQualityPref; label: string; desc: str
   { value: "data_saver", label: "省流模式", desc: "优先 30232 / 30216 标准码率" },
 ];
 
+const LOUDNESS_TARGET_PRESETS: Array<{ lufs: number; label: string }> = [
+  { lufs: -14, label: "-14 LUFS (流媒体)" },
+  { lufs: -16, label: "-16 LUFS (耳机)" },
+  { lufs: -18, label: "-18 LUFS (ReplayGain)" },
+  { lufs: -23, label: "-23 LUFS (EBU R128)" },
+];
+
 function fmtBytes(b: number): string {
   if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
   return `${(b / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function fmtTimestamp(unixSec: number | null): string {
+  if (!unixSec) return "尚未成功检查";
+  try {
+    return new Date(unixSec * 1000).toLocaleString("zh-CN", {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return String(unixSec);
+  }
+}
+
 export function AudioSettingsModal() {
   const open = usePlayerStore((s) => s.settingsOpen);
   const setOpen = usePlayerStore((s) => s.setSettingsOpen);
+  const storeDeviceStatus = usePlayerStore((s) => s.deviceStatus);
+  const setStoreDeviceStatus = usePlayerStore((s) => s.setDeviceStatus);
   const setThemeStudioOpen = useThemeStore((s) => s.setThemeStudioOpen);
   const activeTheme = useThemeStore((s) => s.activeTheme);
+  const updateStatus = useUpdateStore((s) => s.status);
+  const savingUpdateToggle = useUpdateStore((s) => s.savingToggle);
+  const updateActionError = useUpdateStore((s) => s.actionError);
+  const hydrateUpdate = useUpdateStore((s) => s.hydrate);
+  const setUpdateEnabled = useUpdateStore((s) => s.setEnabled);
+  const checkUpdateNow = useUpdateStore((s) => s.checkNow);
+  const openReleasePage = useUpdateStore((s) => s.openReleasePage);
 
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [cache, setCache] = useState<CacheStats | null>(null);
+  const [devices, setDevices] = useState<AudioDeviceInfo[]>([]);
+  const [deviceStatus, setDeviceStatus] = useState<AudioDeviceStatus | null>(null);
+  const [deviceBusy, setDeviceBusy] = useState(false);
+  const [qualityError, setQualityError] = useState<string | null>(null);
+  const [savingQuality, setSavingQuality] = useState(false);
+  const [skipOnErrorBusy, setSkipOnErrorBusy] = useState(false);
+  const [loudnessBusy, setLoudnessBusy] = useState(false);
+
+  const refreshDevices = async () => {
+    try {
+      const [list, st] = await Promise.all([
+        ipcPlayerListOutputDevices(),
+        ipcPlayerGetDeviceStatus(),
+      ]);
+      setDevices(list);
+      if (st) {
+        setDeviceStatus(st);
+        setStoreDeviceStatus(st);
+      }
+    } catch {
+      // ignore in browser preview
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
+    setQualityError(null);
+    void hydrateUpdate();
+    void refreshDevices();
     void Promise.all([ipcSettingsGetAll(), ipcCacheGetStats()]).then(([s, c]) => {
       setSettings(s);
       setCache(c);
     });
-  }, [open]);
+  }, [open, hydrateUpdate]);
+
+  useEffect(() => {
+    if (storeDeviceStatus) {
+      setDeviceStatus(storeDeviceStatus);
+    }
+  }, [storeDeviceStatus]);
 
   const updateEq = (eq: EqSettings) => {
     if (!settings) return;
     setSettings({ ...settings, eq });
     void ipcPlayerSetEq(eq);
+  };
+
+  const handleSelectQualityPref = async (nextPref: AudioQualityPref) => {
+    if (!settings || savingQuality || settings.quality_pref === nextPref) return;
+    const prevPref = settings.quality_pref;
+    setQualityError(null);
+    setSavingQuality(true);
+    setSettings({ ...settings, quality_pref: nextPref });
+    try {
+      await ipcPlayerSetQualityPref(nextPref);
+    } catch (err) {
+      setSettings((cur) => (cur ? { ...cur, quality_pref: prevPref } : cur));
+      const msg =
+        typeof err === "object" && err !== null && "message" in err
+          ? String((err as { message: string }).message)
+          : String(err);
+      setQualityError(`保存音质偏好失败，已恢复原选项：${msg}`);
+    } finally {
+      setSavingQuality(false);
+    }
+  };
+
+  const handleToggleSkipOnError = async (enabled: boolean) => {
+    if (!settings || skipOnErrorBusy) return;
+    const prev = Boolean(settings.skip_on_error);
+    setQualityError(null);
+    setSkipOnErrorBusy(true);
+    setSettings({ ...settings, skip_on_error: enabled });
+    try {
+      await ipcPlayerSetSkipOnError(enabled);
+    } catch (err) {
+      setSettings((cur) => (cur ? { ...cur, skip_on_error: prev } : cur));
+      const msg =
+        typeof err === "object" && err !== null && "message" in err
+          ? String((err as { message: string }).message)
+          : String(err);
+      setQualityError(`保存失败后跳过设置失败，已恢复原选项：${msg}`);
+    } finally {
+      setSkipOnErrorBusy(false);
+    }
+  };
+
+  const handleSelectOutputDevice = async (nextDevice: string | null) => {
+    if (!settings || deviceBusy) return;
+    const prevDevice = settings.output_device_name ?? null;
+    setQualityError(null);
+    setDeviceBusy(true);
+    setSettings({ ...settings, output_device_name: nextDevice });
+    try {
+      const nextStatus = await ipcPlayerSetOutputDevice(nextDevice);
+      setDeviceStatus(nextStatus);
+      setStoreDeviceStatus(nextStatus);
+    } catch (err) {
+      setSettings((cur) => (cur ? { ...cur, output_device_name: prevDevice } : cur));
+      const msg =
+        typeof err === "object" && err !== null && "message" in err
+          ? String((err as { message: string }).message)
+          : String(err);
+      setQualityError(`切换输出设备失败：${msg}`);
+    } finally {
+      setDeviceBusy(false);
+    }
+  };
+
+  const handleUpdateLoudness = async (
+    enabled: boolean,
+    targetLufs: number,
+    mode: LoudnessMode,
+  ) => {
+    if (!settings || loudnessBusy) return;
+    const prev = {
+      loudness_norm: settings.loudness_norm,
+      loudness_target_lufs: settings.loudness_target_lufs ?? -14,
+      loudness_mode: settings.loudness_mode ?? "track",
+    };
+    setQualityError(null);
+    setLoudnessBusy(true);
+    setSettings({
+      ...settings,
+      loudness_norm: enabled,
+      loudness_target_lufs: targetLufs,
+      loudness_mode: mode,
+    });
+    try {
+      await ipcPlayerSetLoudnessConfig(enabled, targetLufs, mode);
+    } catch (err) {
+      setSettings((cur) => (cur ? { ...cur, ...prev } : cur));
+      const msg =
+        typeof err === "object" && err !== null && "message" in err
+          ? String((err as { message: string }).message)
+          : String(err);
+      setQualityError(`更新响度归一化配置失败，已恢复原设置：${msg}`);
+    } finally {
+      setLoudnessBusy(false);
+    }
   };
 
   const handleClearCache = async (covers: boolean, audio: boolean) => {
@@ -135,11 +309,9 @@ export function AudioSettingsModal() {
                     <button
                       key={opt.value}
                       type="button"
-                      onClick={() => {
-                        setSettings({ ...settings, quality_pref: opt.value });
-                        void ipcPlayerSetQualityPref(opt.value);
-                      }}
-                      className={`rounded-xl border px-3 py-2.5 text-left transition ${
+                      disabled={savingQuality}
+                      onClick={() => void handleSelectQualityPref(opt.value)}
+                      className={`rounded-xl border px-3 py-2.5 text-left transition disabled:opacity-60 ${
                         selected
                           ? "border-indigo-400/60 bg-indigo-500/20"
                           : "border-white/10 bg-white/[0.04] hover:bg-white/[0.08]"
@@ -151,24 +323,172 @@ export function AudioSettingsModal() {
                   );
                 })}
               </div>
+              {qualityError && (
+                <div className="mt-2 rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-[11px] text-rose-100">
+                  {qualityError}
+                </div>
+              )}
             </section>
 
-            {/* Playback DSP options */}
-            <section className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2.5 text-xs">
-                <span className="text-white/80">EBU R128 响度归一化</span>
+            {/* Output Device Management (A03) */}
+            <section className="mb-5 rounded-2xl border border-white/10 bg-white/[0.03] p-4 text-xs">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Headphones size={14} className="text-indigo-300" />
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-white/75">
+                    音频输出设备
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  disabled={deviceBusy}
+                  onClick={() => void refreshDevices()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/12 px-2 py-1 text-[11px] text-white/70 transition hover:bg-white/10 hover:text-white disabled:opacity-50"
+                >
+                  <RefreshCw size={11} />
+                  刷新设备
+                </button>
+              </div>
+
+              <select
+                disabled={deviceBusy}
+                value={settings.output_device_name ?? ""}
+                onChange={(e) => {
+                  const val = e.target.value.trim();
+                  void handleSelectOutputDevice(val ? val : null);
+                }}
+                className="w-full rounded-xl border border-white/12 bg-black/35 px-3 py-2 text-xs text-white outline-none focus:border-indigo-400/60"
+              >
+                <option value="">跟随系统默认输出</option>
+                {devices.map((dev) => (
+                  <option key={dev.id} value={dev.id}>
+                    {dev.name}
+                    {dev.is_default ? " (系统默认)" : ""}
+                    {dev.sample_rate ? ` · ${dev.sample_rate} Hz` : ""}
+                    {dev.channels ? ` · ${dev.channels}ch` : ""}
+                  </option>
+                ))}
+              </select>
+
+              {deviceStatus && (
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-[11px]">
+                  <div className="flex items-center gap-2 text-white/75">
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        deviceStatus.available ? "bg-emerald-400" : "bg-rose-400"
+                      }`}
+                    />
+                    <span>
+                      {deviceStatus.available
+                        ? deviceStatus.active_device_name || "系统默认设备"
+                        : deviceStatus.error_message || "无可用音频输出设备"}
+                    </span>
+                  </div>
+                  <div className="text-white/50 tabular-nums">
+                    {deviceStatus.sample_rate ? `${deviceStatus.sample_rate} Hz` : "—"}
+                    {" · "}
+                    {deviceStatus.channels ? `${deviceStatus.channels} 声道` : "—"}
+                    {" · "}
+                    {deviceStatus.available ? "就绪" : "不可用"}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Playback DSP & EBU R128 Loudness (A04) */}
+            <section className="mb-5 rounded-2xl border border-white/10 bg-white/[0.03] p-4 text-xs">
+              <label className="flex items-center justify-between">
+                <div>
+                  <div className="font-semibold text-white/90">
+                    BS.1770 / EBU R128 响度归一化
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-white/45">
+                    双门限 (-70 LUFS / -10 LU) · -1.0 dBTP True Peak 保护 · 静态缓存保真动态范围
+                  </div>
+                </div>
                 <input
                   type="checkbox"
+                  disabled={loudnessBusy}
                   checked={settings.loudness_norm}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    setSettings({ ...settings, loudness_norm: checked });
-                    void ipcPlayerSetLoudnessNorm(checked);
-                  }}
+                  onChange={(e) =>
+                    void handleUpdateLoudness(
+                      e.target.checked,
+                      settings.loudness_target_lufs ?? -14,
+                      settings.loudness_mode ?? "track",
+                    )
+                  }
                   className="accent-indigo-400"
                 />
               </label>
 
+              {settings.loudness_norm && (
+                <div className="mt-3 space-y-2.5 border-t border-white/10 pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-white/65">归一化模式</span>
+                    <div className="flex gap-1.5">
+                      {(["track", "album"] as LoudnessMode[]).map((m) => {
+                        const active = (settings.loudness_mode ?? "track") === m;
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            disabled={loudnessBusy}
+                            onClick={() =>
+                              void handleUpdateLoudness(
+                                true,
+                                settings.loudness_target_lufs ?? -14,
+                                m,
+                              )
+                            }
+                            className={`rounded-lg border px-2.5 py-1 text-[11px] transition ${
+                              active
+                                ? "border-indigo-400/60 bg-indigo-500/25 text-white"
+                                : "border-white/10 bg-white/[0.04] text-white/65 hover:bg-white/10"
+                            }`}
+                          >
+                            {m === "track" ? "曲目模式 (Track)" : "专辑/合集模式 (Album)"}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-white/65">目标响度</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {LOUDNESS_TARGET_PRESETS.map((p) => {
+                        const active =
+                          Math.round(settings.loudness_target_lufs ?? -14) === p.lufs;
+                        return (
+                          <button
+                            key={p.lufs}
+                            type="button"
+                            disabled={loudnessBusy}
+                            onClick={() =>
+                              void handleUpdateLoudness(
+                                true,
+                                p.lufs,
+                                settings.loudness_mode ?? "track",
+                              )
+                            }
+                            className={`rounded-lg border px-2 py-1 text-[11px] tabular-nums transition ${
+                              active
+                                ? "border-indigo-400/60 bg-indigo-500/25 text-white"
+                                : "border-white/10 bg-white/[0.04] text-white/65 hover:bg-white/10"
+                            }`}
+                          >
+                            {p.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Playback options */}
+            <section className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2.5 text-xs">
                 <span className="text-white/80">关闭窗口最小化至托盘</span>
                 <input
@@ -179,6 +499,22 @@ export function AudioSettingsModal() {
                     setSettings(next);
                     void ipcSettingsUpdate(next);
                   }}
+                  className="accent-indigo-400"
+                />
+              </label>
+
+              <label className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2.5 text-xs">
+                <div>
+                  <div className="text-white/80">播放失败后自动跳过下一首</div>
+                  <div className="mt-0.5 text-[10px] text-white/45">
+                    关闭时停留在错误状态以便手动重试
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  disabled={skipOnErrorBusy}
+                  checked={Boolean(settings.skip_on_error)}
+                  onChange={(e) => void handleToggleSkipOnError(e.target.checked)}
                   className="accent-indigo-400"
                 />
               </label>
@@ -310,6 +646,130 @@ export function AudioSettingsModal() {
                     清音频缓存
                   </button>
                 </div>
+              </section>
+            )}
+
+            {/* About & App Updates (U01) */}
+            {updateStatus && (
+              <section className="mt-5 rounded-2xl border border-white/10 bg-white/[0.03] p-4 text-xs">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-white/80">
+                      关于与更新
+                    </h3>
+                    <div className="mt-0.5 text-[11px] text-white/50 tabular-nums">
+                      当前版本 v{updateStatus.current_version} · 最近成功检查：{fmtTimestamp(updateStatus.last_success_at)}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={updateStatus.status === "checking"}
+                      onClick={() => void checkUpdateNow()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.07] px-3 py-1.5 text-[11px] font-medium text-white transition hover:bg-white/14 disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        size={12}
+                        className={updateStatus.status === "checking" ? "animate-spin" : ""}
+                      />
+                      {updateStatus.status === "checking" ? "检查中…" : "立即检查"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void openReleasePage()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/12 px-2.5 py-1.5 text-[11px] text-white/75 transition hover:bg-white/10 hover:text-white"
+                    >
+                      <ExternalLink size={12} />
+                      发布页
+                    </button>
+                  </div>
+                </div>
+
+                <label className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2.5">
+                  <div>
+                    <div className="text-white/85">启动后自动检查新版本</div>
+                    <div className="mt-0.5 text-[11px] text-white/45">
+                      默认开启，每 24 小时检查一次官方发布页；关闭后不会发起自动更新请求
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    disabled={savingUpdateToggle}
+                    checked={updateStatus.enabled}
+                    onChange={(e) => void setUpdateEnabled(e.target.checked)}
+                    className="accent-indigo-400"
+                  />
+                </label>
+
+                {updateStatus.preferences_corrupted && (
+                  <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-amber-400/35 bg-amber-500/12 px-3 py-2 text-[11px] text-amber-100">
+                    <span>检测到更新偏好记录损坏，已安全暂停自动检查。</span>
+                    <button
+                      type="button"
+                      onClick={() => void setUpdateEnabled(true)}
+                      className="shrink-0 rounded-md bg-amber-400/25 px-2 py-0.5 font-medium text-amber-50 hover:bg-amber-400/35"
+                    >
+                      恢复默认
+                    </button>
+                  </div>
+                )}
+
+                {updateActionError && (
+                  <div className="mt-2.5 rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-[11px] text-rose-100">
+                    {updateActionError}
+                  </div>
+                )}
+
+                {updateStatus.status === "current" && (
+                  <div className="mt-2.5 rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-100">
+                    已是最新版本 (v{updateStatus.current_version})
+                  </div>
+                )}
+
+                {updateStatus.status === "available" && updateStatus.latest_version && (
+                  <div className="mt-2.5 rounded-xl border border-indigo-400/35 bg-indigo-500/15 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 font-medium text-indigo-100">
+                        <Sparkles size={13} className="text-indigo-300" />
+                        <span>
+                          发现新版本：v{updateStatus.current_version} → v{updateStatus.latest_version}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void openReleasePage()}
+                        className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/85 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
+                      >
+                        <ExternalLink size={11} />
+                        查看发布页
+                      </button>
+                    </div>
+                    {updateStatus.notes && (
+                      <p className="mt-2 whitespace-pre-line break-words text-[11px] leading-relaxed text-white/75">
+                        {updateStatus.notes}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {updateStatus.status === "unavailable" && (
+                  <div className="mt-2.5 rounded-xl border border-white/12 bg-white/[0.04] px-3 py-2 text-[11px] text-white/65">
+                    {updateStatus.error_message ?? "当前暂无可用的正式发布版本"}
+                  </div>
+                )}
+
+                {updateStatus.status === "error" && !updateStatus.preferences_corrupted && (
+                  <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-rose-400/30 bg-rose-500/12 px-3 py-2 text-[11px] text-rose-100">
+                    <span>{updateStatus.error_message ?? "检查更新失败，请稍后重试"}</span>
+                    <button
+                      type="button"
+                      onClick={() => void checkUpdateNow()}
+                      className="shrink-0 rounded-md bg-white/10 px-2 py-0.5 text-white hover:bg-white/20"
+                    >
+                      重试
+                    </button>
+                  </div>
+                )}
               </section>
             )}
           </motion.div>

@@ -26,6 +26,32 @@ pub struct AccountInfo {
     pub updated_at: i64,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthLifecycleState {
+    #[default]
+    LoggedOut,
+    /// Cached account profile loaded from local SQLite before online verification finishes.
+    LocalProfile,
+    /// Online `/x/web-interface/nav` confirmed session credentials are valid.
+    Verified,
+    /// Online verification failed due to network/rate-limit; cached profile & credentials retained.
+    Offline,
+    /// Session was rejected by Bilibili (`-101` / `isLogin=false`) or keychain credentials are missing.
+    Expired,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuthSessionSnapshot {
+    pub state: AuthLifecycleState,
+    pub account: Option<AccountInfo>,
+    pub has_credentials: bool,
+    pub needs_cookie_refresh: bool,
+    pub cookie_refresh_timestamp: Option<i64>,
+    pub last_verified_at: Option<i64>,
+    pub status_message: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QrSession {
     pub qrcode_key: String,
@@ -33,12 +59,13 @@ pub struct QrSession {
     pub svg: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum QrPollStatus {
     Waiting,
     Scanned,
     Expired,
+    Cancelled,
     Success { account: AccountInfo },
 }
 

@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { CheckCircle2, RefreshCw, Smartphone, X } from "lucide-react";
-import { ipcAuthQrGenerate, ipcAuthQrPoll, type QrSession } from "../lib/ipc";
+import { AlertCircle, CheckCircle2, RefreshCw, Smartphone, X } from "lucide-react";
+import {
+  ipcAuthGetSession,
+  ipcAuthQrCancel,
+  ipcAuthQrGenerate,
+  ipcAuthQrPoll,
+  type QrSession,
+} from "../lib/ipc";
 import { SPRING_FLUID, SPRING_SNAPPY } from "../lib/motion";
 import { useAuthStore } from "../store/authStore";
 
@@ -9,57 +15,111 @@ interface QrLoginModalProps {
   onSuccess: () => void;
 }
 
+type QrUiStatus = "loading" | "waiting" | "scanned" | "expired" | "success" | "error";
+
 export function QrLoginModal({ onSuccess }: QrLoginModalProps) {
   const open = useAuthStore((s) => s.loginModalOpen);
   const setOpen = useAuthStore((s) => s.setLoginModalOpen);
-  const setAccount = useAuthStore((s) => s.setAccount);
+  const setSession = useAuthStore((s) => s.setSession);
 
-  const [session, setSession] = useState<QrSession | null>(null);
-  const [status, setStatus] = useState<"loading" | "waiting" | "scanned" | "success" | "error">("loading");
+  const [qrSession, setQrSession] = useState<QrSession | null>(null);
+  const [status, setStatus] = useState<QrUiStatus>("loading");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const timerRef = useRef<number | null>(null);
 
-  const clearTimer = () => {
-    if (timerRef.current !== null) {
-      window.clearInterval(timerRef.current);
-      timerRef.current = null;
+  // Monotonically increasing run ID guarantees zero overlapping polls and instant cancel on close.
+  const runIdRef = useRef(0);
+  const pollTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+
+  const stopPolling = (cancelBackend: boolean) => {
+    runIdRef.current += 1;
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    if (cancelBackend) {
+      void ipcAuthQrCancel();
+    }
+  };
+
+  const scheduleNextPoll = (runId: number, qrcodeKey: string, delayMs: number) => {
+    if (runIdRef.current !== runId) return;
+    pollTimerRef.current = window.setTimeout(() => {
+      void pollOnce(runId, qrcodeKey);
+    }, delayMs);
+  };
+
+  const pollOnce = async (runId: number, qrcodeKey: string) => {
+    if (runIdRef.current !== runId) return;
+    try {
+      const res = await ipcAuthQrPoll(qrcodeKey);
+      if (runIdRef.current !== runId) return;
+
+      if (res.status === "waiting") {
+        setStatus("waiting");
+        setErrorMsg(null);
+        scheduleNextPoll(runId, qrcodeKey, 2000);
+      } else if (res.status === "scanned") {
+        setStatus("scanned");
+        setErrorMsg(null);
+        scheduleNextPoll(runId, qrcodeKey, 1500);
+      } else if (res.status === "expired") {
+        setStatus("expired");
+        setErrorMsg("二维码已过期，请点击刷新重新生成");
+      } else if (res.status === "cancelled") {
+        return;
+      } else if (res.status === "success") {
+        setStatus("success");
+        setErrorMsg(null);
+        const latestSession = await ipcAuthGetSession();
+        if (runIdRef.current !== runId) return;
+        setSession(latestSession);
+        closeTimerRef.current = window.setTimeout(() => {
+          if (runIdRef.current !== runId) return;
+          setOpen(false);
+          onSuccess();
+        }, 550);
+      }
+    } catch (err) {
+      if (runIdRef.current !== runId) return;
+      const msg =
+        typeof err === "object" && err !== null && "message" in err
+          ? String((err as { message: string }).message)
+          : String(err);
+      setErrorMsg(msg);
+      // Retry sequentially with backoff only after previous call finishes (never overlapping).
+      scheduleNextPoll(runId, qrcodeKey, 3000);
     }
   };
 
   const loadQr = async () => {
-    clearTimer();
+    stopPolling(true);
+    const runId = runIdRef.current;
     setStatus("loading");
     setErrorMsg(null);
+    setQrSession(null);
+
     try {
       const next = await ipcAuthQrGenerate();
-      setSession(next);
+      if (runIdRef.current !== runId) {
+        void ipcAuthQrCancel();
+        return;
+      }
+      setQrSession(next);
       setStatus("waiting");
-
-      timerRef.current = window.setInterval(async () => {
-        try {
-          const res = await ipcAuthQrPoll(next.qrcode_key);
-          if (res.status === "waiting") {
-            setStatus("waiting");
-          } else if (res.status === "scanned") {
-            setStatus("scanned");
-          } else if (res.status === "expired") {
-            void loadQr();
-          } else if (res.status === "success") {
-            clearTimer();
-            setStatus("success");
-            setAccount(res.account);
-            window.setTimeout(() => {
-              setOpen(false);
-              onSuccess();
-            }, 600);
-          }
-        } catch (err) {
-          setErrorMsg(err instanceof Error ? err.message : String(err));
-        }
-      }, 2000);
+      scheduleNextPoll(runId, next.qrcode_key, 1500);
     } catch (err) {
+      if (runIdRef.current !== runId) return;
       setStatus("error");
-      setErrorMsg(err instanceof Error ? err.message : "无法生成二维码");
+      const msg =
+        typeof err === "object" && err !== null && "message" in err
+          ? String((err as { message: string }).message)
+          : "无法生成二维码";
+      setErrorMsg(msg);
     }
   };
 
@@ -67,11 +127,18 @@ export function QrLoginModal({ onSuccess }: QrLoginModalProps) {
     if (open) {
       void loadQr();
     } else {
-      clearTimer();
+      stopPolling(true);
     }
-    return clearTimer;
+    return () => {
+      stopPolling(true);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  const handleClose = () => {
+    stopPolling(true);
+    setOpen(false);
+  };
 
   return (
     <AnimatePresence>
@@ -81,7 +148,7 @@ export function QrLoginModal({ onSuccess }: QrLoginModalProps) {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          onClick={() => setOpen(false)}
+          onClick={handleClose}
         >
           <motion.div
             className="glass-dock relative w-[360px] rounded-3xl p-7 text-center"
@@ -94,7 +161,7 @@ export function QrLoginModal({ onSuccess }: QrLoginModalProps) {
           >
             <button
               type="button"
-              onClick={() => setOpen(false)}
+              onClick={handleClose}
               className="absolute right-4 top-4 rounded-full p-1.5 text-white/55 transition hover:bg-white/10 hover:text-white"
               aria-label="关闭登录窗口"
             >
@@ -102,7 +169,7 @@ export function QrLoginModal({ onSuccess }: QrLoginModalProps) {
             </button>
 
             <h2 className="text-lg font-semibold tracking-tight text-white">扫码登录哔哩哔哩</h2>
-            <p className="mt-1 text-xs text-white/55">凭证仅保存在系统钥匙串，不会写入前端或数据库</p>
+            <p className="mt-1 text-xs text-white/55">凭证仅保存在系统钥匙串，关闭窗口即自动取消轮询</p>
 
             <div className="mx-auto mt-6 flex h-[236px] w-[236px] items-center justify-center overflow-hidden rounded-2xl bg-white p-2 shadow-lg">
               {status === "loading" && (
@@ -117,13 +184,13 @@ export function QrLoginModal({ onSuccess }: QrLoginModalProps) {
                   点击重试
                 </button>
               )}
-              {session && status !== "loading" && status !== "error" && (
+              {qrSession && status !== "loading" && status !== "error" && (
                 <div className="relative flex h-full w-full items-center justify-center">
                   <div
                     className={`h-full w-full [&>svg]:h-full [&>svg]:w-full transition-opacity ${
-                      status === "scanned" ? "opacity-25" : "opacity-100"
+                      status === "scanned" || status === "expired" ? "opacity-20" : "opacity-100"
                     }`}
-                    dangerouslySetInnerHTML={{ __html: session.svg }}
+                    dangerouslySetInnerHTML={{ __html: qrSession.svg }}
                   />
                   {status === "scanned" && (
                     <motion.div
@@ -134,6 +201,25 @@ export function QrLoginModal({ onSuccess }: QrLoginModalProps) {
                     >
                       <Smartphone className="animate-pulse text-sky-600" size={34} strokeWidth={1.75} />
                       <span className="mt-2 text-xs font-semibold">请在手机上确认登录</span>
+                    </motion.div>
+                  )}
+                  {status === "expired" && (
+                    <motion.div
+                      initial={{ scale: 0.85, opacity: 0 }}
+                      animate={{ scale: 1, opacity: 1 }}
+                      transition={SPRING_SNAPPY}
+                      className="absolute inset-0 flex flex-col items-center justify-center text-neutral-900"
+                    >
+                      <AlertCircle className="text-amber-600" size={32} strokeWidth={1.75} />
+                      <span className="mt-1.5 text-xs font-semibold">二维码已过期</span>
+                      <button
+                        type="button"
+                        onClick={() => void loadQr()}
+                        className="mt-2.5 inline-flex items-center gap-1 rounded-xl bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-neutral-800"
+                      >
+                        <RefreshCw size={12} />
+                        重新获取
+                      </button>
                     </motion.div>
                   )}
                   {status === "success" && (

@@ -89,15 +89,19 @@ struct CreatedFolderResp {
 
 impl BiliClient {
     pub async fn list_created_folders(&self, mid: i64) -> Result<Vec<FavFolder>, SonoraError> {
-        let url = format!("https://api.bilibili.com/x/v3/fav/folder/created/list-all?up_mid={mid}");
+        let url = self.api_url(&format!("/x/v3/fav/folder/created/list-all?up_mid={mid}"));
         let data: CreatedListData = self.get_json(&url).await?;
         let now = now_unix_secs() as i64;
-        Ok(data
+        let mut folders: Vec<FavFolder> = data
             .list
             .into_iter()
             .enumerate()
-            .map(|(i, f)| raw_folder_to_dto(f, FolderKind::Created, i as i64, now))
-            .collect())
+            .map(|(i, f)| raw_folder_to_dto(f, FolderKind::Created, mid, i as i64, now))
+            .collect();
+        if !folders.is_empty() && !folders.iter().any(|f| f.is_default) {
+            folders[0].is_default = true;
+        }
+        Ok(folders)
     }
 
     pub async fn list_collected_folders(
@@ -105,9 +109,9 @@ impl BiliClient {
         mid: i64,
         page: u32,
     ) -> Result<(Vec<FavFolder>, bool), SonoraError> {
-        let url = format!(
-            "https://api.bilibili.com/x/v3/fav/folder/collected/list?up_mid={mid}&pn={page}&ps=20"
-        );
+        let url = self.api_url(&format!(
+            "/x/v3/fav/folder/collected/list?up_mid={mid}&pn={page}&ps=20"
+        ));
         let data: CollectedListData = self.get_json(&url).await?;
         let now = now_unix_secs() as i64;
         let offset = (page.saturating_sub(1) as i64) * 20;
@@ -121,7 +125,7 @@ impl BiliClient {
                 } else {
                     FolderKind::Collected
                 };
-                raw_folder_to_dto(f, kind, offset + i as i64, now)
+                raw_folder_to_dto(f, kind, mid, offset + i as i64, now)
             })
             .collect();
         Ok((folders, data.has_more))
@@ -132,9 +136,9 @@ impl BiliClient {
         media_id: i64,
         page: u32,
     ) -> Result<(Vec<FolderTrackItem>, bool), SonoraError> {
-        let url = format!(
-            "https://api.bilibili.com/x/v3/fav/resource/list?media_id={media_id}&pn={page}&ps=20&order=mtime&type=0&platform=web"
-        );
+        let url = self.api_url(&format!(
+            "/x/v3/fav/resource/list?media_id={media_id}&pn={page}&ps=20&order=mtime&type=0&platform=web"
+        ));
         let data: ResourceListData = self.get_json(&url).await?;
         let now = now_unix_secs() as i64;
         let offset = (page.saturating_sub(1) as i64) * 20;
@@ -147,9 +151,9 @@ impl BiliClient {
         season_id: i64,
         page: u32,
     ) -> Result<(Vec<FolderTrackItem>, bool), SonoraError> {
-        let url = format!(
-            "https://api.bilibili.com/x/space/fav/season/list?season_id={season_id}&pn={page}&ps=20"
-        );
+        let url = self.api_url(&format!(
+            "/x/space/fav/season/list?season_id={season_id}&pn={page}&ps=20"
+        ));
         let data: ResourceListData = self.get_json(&url).await?;
         let now = now_unix_secs() as i64;
         let offset = (page.saturating_sub(1) as i64) * 20;
@@ -170,12 +174,12 @@ impl BiliClient {
             ("privacy".into(), if is_private { "1" } else { "0" }.into()),
             ("csrf".into(), csrf),
         ];
-        let resp: CreatedFolderResp = self
-            .post_form_json("https://api.bilibili.com/x/v3/fav/folder/add", &form)
-            .await?;
+        let url = self.api_url("/x/v3/fav/folder/add");
+        let resp: CreatedFolderResp = self.post_form_json(&url, &form).await?;
         Ok(FavFolder {
             media_id: resp.id,
             owner_mid: resp.mid,
+            account_mid: resp.mid,
             kind: FolderKind::Created,
             title: resp.title,
             intro: resp.intro,
@@ -183,6 +187,7 @@ impl BiliClient {
             cover_hash: None,
             media_count: 0,
             is_private: (resp.attr & 1) == 1,
+            is_default: (resp.attr & 2) == 0,
             sort_order: 0,
             synced_at: now_unix_secs() as i64,
         })
@@ -203,9 +208,8 @@ impl BiliClient {
             ("privacy".into(), if is_private { "1" } else { "0" }.into()),
             ("csrf".into(), csrf),
         ];
-        let _: serde_json::Value = self
-            .post_form_json("https://api.bilibili.com/x/v3/fav/folder/edit", &form)
-            .await?;
+        let url = self.api_url("/x/v3/fav/folder/edit");
+        let _: serde_json::Value = self.post_form_json(&url, &form).await?;
         Ok(())
     }
 
@@ -215,9 +219,8 @@ impl BiliClient {
             ("media_ids".into(), media_id.to_string()),
             ("csrf".into(), csrf),
         ];
-        let _: serde_json::Value = self
-            .post_form_json("https://api.bilibili.com/x/v3/fav/folder/del", &form)
-            .await?;
+        let url = self.api_url("/x/v3/fav/folder/del");
+        let _: serde_json::Value = self.post_form_json(&url, &form).await?;
         Ok(())
     }
 
@@ -245,9 +248,8 @@ impl BiliClient {
             ("del_media_ids".into(), del_str),
             ("csrf".into(), csrf),
         ];
-        let _: serde_json::Value = self
-            .post_form_json("https://api.bilibili.com/x/v3/fav/resource/deal", &form)
-            .await?;
+        let url = self.api_url("/x/v3/fav/resource/deal");
+        let _: serde_json::Value = self.post_form_json(&url, &form).await?;
         Ok(())
     }
 }
@@ -286,10 +288,17 @@ fn map_raw_medias(medias: Option<Vec<RawMedia>>, offset: i64, now: i64) -> Vec<F
         .collect()
 }
 
-fn raw_folder_to_dto(f: RawFolder, kind: FolderKind, sort_order: i64, synced_at: i64) -> FavFolder {
+fn raw_folder_to_dto(
+    f: RawFolder,
+    kind: FolderKind,
+    account_mid: i64,
+    sort_order: i64,
+    synced_at: i64,
+) -> FavFolder {
     FavFolder {
         media_id: f.id,
         owner_mid: f.mid,
+        account_mid,
         kind,
         title: f.title,
         intro: f.intro,
@@ -301,6 +310,7 @@ fn raw_folder_to_dto(f: RawFolder, kind: FolderKind, sort_order: i64, synced_at:
         cover_hash: None,
         media_count: f.media_count,
         is_private: (f.attr & 1) == 1,
+        is_default: kind == FolderKind::Created && (f.attr & 2) == 0,
         sort_order,
         synced_at,
     }
@@ -341,10 +351,13 @@ mod tests {
         let dto = raw_folder_to_dto(
             collected.list.into_iter().next().unwrap(),
             FolderKind::Season,
+            999,
             0,
             100,
         );
         assert_eq!(dto.kind, FolderKind::Season);
+        assert_eq!(dto.account_mid, 999);
+        assert!(!dto.is_default);
 
         let res: ResourceListData = serde_json::from_str(
             r#"{"medias": [{"id": 1, "bv_id": "BV1LEGACY123", "title": "Old", "duration": 90}], "has_more": false}"#,

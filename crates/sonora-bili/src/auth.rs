@@ -77,9 +77,8 @@ struct CookieInfoData {
 
 impl BiliClient {
     pub async fn generate_qr(&self) -> Result<QrSession, SonoraError> {
-        let data: QrGenerateData = self
-            .get_json("https://passport.bilibili.com/x/passport-login/web/qrcode/generate")
-            .await?;
+        let url = self.passport_url("/x/passport-login/web/qrcode/generate");
+        let data: QrGenerateData = self.get_json(&url).await?;
 
         let code = QrCode::new(data.url.as_bytes())
             .map_err(|e| SonoraError::Internal(format!("QR generation failed: {e}")))?;
@@ -99,11 +98,11 @@ impl BiliClient {
     }
 
     pub async fn poll_qr(&self, qrcode_key: &str) -> Result<QrPollOutcome, SonoraError> {
-        let poll_url = format!(
-            "https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key={}",
+        let poll_url = self.passport_url(&format!(
+            "/x/passport-login/web/qrcode/poll?qrcode_key={}",
             urlencoding::encode(qrcode_key)
-        );
-        let resp = self.send_get_raw(&poll_url).await?;
+        ));
+        let resp = self.send_get_raw_with_creds(&poll_url, None).await?;
         let set_cookie_headers: Vec<String> = resp
             .headers()
             .get_all(SET_COOKIE)
@@ -138,9 +137,11 @@ impl BiliClient {
             86090 => Ok(QrPollOutcome::Scanned),
             86038 => Ok(QrPollOutcome::Expired),
             0 => {
-                let creds = extract_credentials(&set_cookie_headers, &data.url, &data.refresh_token)?;
-                self.set_credentials(Some(creds.clone())).await;
-                let (account_opt, _) = self.fetch_nav().await?;
+                let creds =
+                    extract_credentials(&set_cookie_headers, &data.url, &data.refresh_token)?;
+                // Verify account profile using the newly minted credentials WITHOUT mutating
+                // shared client credentials yet; caller commits atomically after cancel/epoch check.
+                let (account_opt, _) = self.fetch_nav_with_credentials(Some(&creds)).await?;
                 let account = account_opt.ok_or(SonoraError::AuthRequired)?;
                 Ok(QrPollOutcome::Success {
                     account,
@@ -156,9 +157,16 @@ impl BiliClient {
 
     /// Queries `/x/web-interface/nav`, refreshes cached WBI keys, and returns account + VIP info.
     pub async fn fetch_nav(&self) -> Result<(Option<AccountInfo>, Option<WbiKeys>), SonoraError> {
-        let resp = self
-            .send_get_raw("https://api.bilibili.com/x/web-interface/nav")
-            .await?;
+        let creds = self.get_credentials().await;
+        self.fetch_nav_with_credentials(creds.as_ref()).await
+    }
+
+    pub async fn fetch_nav_with_credentials(
+        &self,
+        creds: Option<&BiliCredentials>,
+    ) -> Result<(Option<AccountInfo>, Option<WbiKeys>), SonoraError> {
+        let nav_url = self.api_url("/x/web-interface/nav");
+        let resp = self.send_get_raw_with_creds(&nav_url, creds).await?;
         if !resp.status().is_success() {
             return Err(SonoraError::Network(format!(
                 "nav request returned HTTP {}",
@@ -201,9 +209,8 @@ impl BiliClient {
     }
 
     pub async fn check_cookie_refresh(&self) -> Result<CookieRefreshStatus, SonoraError> {
-        let data: CookieInfoData = self
-            .get_json("https://passport.bilibili.com/x/passport-login/web/cookie/info")
-            .await?;
+        let url = self.passport_url("/x/passport-login/web/cookie/info");
+        let data: CookieInfoData = self.get_json(&url).await?;
         Ok(CookieRefreshStatus {
             needs_refresh: data.refresh,
             timestamp: data.timestamp,

@@ -123,8 +123,8 @@ impl MediaControlsBridge {
         };
         let progress = Some(MediaPosition(Duration::from_millis(snapshot.position_ms)));
         let pb = match snapshot.state {
-            PlaybackState::Playing | PlaybackState::Buffering => MediaPlayback::Playing { progress },
-            PlaybackState::Paused => MediaPlayback::Paused { progress },
+            PlaybackState::Playing => MediaPlayback::Playing { progress },
+            PlaybackState::Paused | PlaybackState::Buffering => MediaPlayback::Paused { progress },
             PlaybackState::Idle | PlaybackState::Error => MediaPlayback::Stopped,
         };
         if let Err(e) = c.set_playback(pb) {

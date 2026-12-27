@@ -123,7 +123,17 @@ export function ClipEditorModal({
   const activeDurationMs = usePlayerStore((s) => s.durationMs);
   const setOptimisticBuffering = usePlayerStore((s) => s.setOptimisticBuffering);
 
-  const isActiveTrack = Boolean(track && currentTrack && track.bvid === currentTrack.bvid);
+  const [scopeMode, setScopeMode] = useState<"part" | "default">(cid > 0 ? "part" : "default");
+  const [inheritedFromDefault, setInheritedFromDefault] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const activeCid = scopeMode === "part" && cid > 0 ? cid : 0;
+
+  const isActiveTrack = Boolean(
+    track &&
+      currentTrack &&
+      track.bvid === currentTrack.bvid &&
+      (activeCid === 0 || currentTrack.cid === activeCid),
+  );
   const isActivePlaying = isActiveTrack && playbackState === "playing";
   const totalDurationMs =
     isActiveTrack && activeDurationMs > 0
@@ -154,37 +164,63 @@ export function ClipEditorModal({
   isActiveRef.current = isActiveTrack;
 
   useEffect(() => {
+    if (open) {
+      setScopeMode(cid > 0 ? "part" : "default");
+      setConfirmClearAll(false);
+    }
+  }, [open, track?.bvid, cid]);
+
+  useEffect(() => {
     if (!open || !track) return;
     let cancelled = false;
     setEditingJump(false);
+    setConfirmClearAll(false);
 
     const load = async () => {
       setLoading(true);
       try {
         if (isActiveTrack) {
-          void ipcPlayerSetClipBypass(true);
+          void ipcPlayerSetClipBypass(true, track.bvid, activeCid);
+        } else {
+          void ipcPlayerSetClipBypass(false);
         }
-        const existing = await ipcTrackClipGet(track.bvid, cid);
+        const exact = await ipcTrackClipGet(track.bvid, activeCid, true);
         if (cancelled) return;
-        if (existing && existing.segments.length > 0) {
+        if (exact && exact.segments.length > 0) {
           setHasExistingClip(true);
+          setInheritedFromDefault(false);
           setSegments(
-            existing.segments.map((s) => ({
+            exact.segments.map((s) => ({
               id: nextIdRef.current++,
               startText: formatMs(s.start_ms),
               endText: formatMs(s.end_ms),
             })),
           );
         } else {
+          const fallback =
+            activeCid > 0 ? await ipcTrackClipGet(track.bvid, 0, true) : null;
+          if (cancelled) return;
           setHasExistingClip(false);
-          const endMs = totalDurationMs > 0 ? totalDurationMs : 60_000;
-          setSegments([
-            {
-              id: nextIdRef.current++,
-              startText: "0:00",
-              endText: formatMs(endMs),
-            },
-          ]);
+          if (fallback && fallback.segments.length > 0) {
+            setInheritedFromDefault(true);
+            setSegments(
+              fallback.segments.map((s) => ({
+                id: nextIdRef.current++,
+                startText: formatMs(s.start_ms),
+                endText: formatMs(s.end_ms),
+              })),
+            );
+          } else {
+            setInheritedFromDefault(false);
+            const endMs = totalDurationMs > 0 ? totalDurationMs : 60_000;
+            setSegments([
+              {
+                id: nextIdRef.current++,
+                startText: "0:00",
+                endText: formatMs(endMs),
+              },
+            ]);
+          }
         }
       } catch (err) {
         if (!cancelled) onError(err);
@@ -200,7 +236,7 @@ export function ClipEditorModal({
       void ipcPlayerSetClipBypass(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, track?.bvid, cid]);
+  }, [open, track?.bvid, activeCid]);
 
   // DOM-ref driven live playhead (zero React re-renders; skips while dragging).
   useEffect(() => {
@@ -293,7 +329,7 @@ export function ClipEditorModal({
 
   const ensurePlayingForLocate = async (seekMs?: number, autoPlay = true) => {
     if (!track) return;
-    await ipcPlayerSetClipBypass(true);
+    await ipcPlayerSetClipBypass(true, track.bvid, activeCid);
     const rawTarget = typeof seekMs === "number" ? seekMs : 0;
     const target = Math.min(
       totalDurationMs > 0 ? totalDurationMs : rawTarget,
@@ -310,7 +346,7 @@ export function ClipEditorModal({
         await ipcPlayerResume();
       }
     } else {
-      const playable = toPlayable(track, cid);
+      const playable = toPlayable(track, activeCid);
       setOptimisticBuffering(playable);
       publishTick(target, 0, 1);
       applyPlayheadDom(target);
@@ -439,7 +475,12 @@ export function ClipEditorModal({
     }
     setSaving(true);
     try {
-      const saved = await ipcTrackClipSave(track.bvid, cid, parsedSegments);
+      const saved = await ipcTrackClipSave(
+        track.bvid,
+        activeCid,
+        parsedSegments,
+        totalDurationMs > 0 ? totalDurationMs : null,
+      );
       await ipcPlayerSetClipBypass(false);
       onSaved(track.bvid, true, saved.segments);
       if (previewAfter) {
@@ -454,7 +495,7 @@ export function ClipEditorModal({
             await ipcPlayerResume();
           }
         } else {
-          const playable = { ...toPlayable(track, cid), clip_segments: saved.segments };
+          const playable = { ...toPlayable(track, activeCid), clip_segments: saved.segments };
           setOptimisticBuffering(playable);
           publishTick(startAt, 0, 1);
           applyPlayheadDom(startAt);
@@ -469,11 +510,11 @@ export function ClipEditorModal({
     }
   };
 
-  const handleClear = async () => {
+  const handleClearScope = async (scope: "part" | "default" | "all_video") => {
     if (!track) return;
     setSaving(true);
     try {
-      await ipcTrackClipDelete(track.bvid, cid);
+      await ipcTrackClipDelete(track.bvid, scope === "part" ? activeCid : 0, scope);
       await ipcPlayerSetClipBypass(false);
       onSaved(track.bvid, false, []);
       onClose();
@@ -513,6 +554,41 @@ export function ClipEditorModal({
                 <p className="mt-1 truncate text-xs text-white/55">
                   {track.title} · {track.owner_name}
                 </p>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                  {cid > 0 ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setScopeMode("part")}
+                        className={`rounded-lg border px-2 py-0.5 transition ${
+                          scopeMode === "part"
+                            ? "border-indigo-400/55 bg-indigo-500/25 text-indigo-100"
+                            : "border-white/10 bg-white/[0.04] text-white/55 hover:text-white"
+                        }`}
+                      >
+                        当前分 P (cid:{cid})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setScopeMode("default")}
+                        className={`rounded-lg border px-2 py-0.5 transition ${
+                          scopeMode === "default"
+                            ? "border-indigo-400/55 bg-indigo-500/25 text-indigo-100"
+                            : "border-white/10 bg-white/[0.04] text-white/55 hover:text-white"
+                        }`}
+                      >
+                        默认作用域（未单独设置的分 P 继承）
+                      </button>
+                    </>
+                  ) : (
+                    <span className="rounded-lg border border-white/12 bg-white/[0.05] px-2 py-0.5 text-white/65">
+                      作用域：默认（未单独剪辑的分 P 继承）
+                    </span>
+                  )}
+                  {inheritedFromDefault && (
+                    <span className="text-amber-200/85">当前分 P 暂无独立剪辑，预览继承自默认</span>
+                  )}
+                </div>
               </div>
               <button
                 type="button"
@@ -822,15 +898,39 @@ export function ClipEditorModal({
 
             {/* Footer */}
             <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-4">
-              <button
-                type="button"
-                disabled={saving || !hasExistingClip}
-                onClick={() => void handleClear()}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-white/12 px-3.5 py-2 text-xs text-white/70 transition hover:bg-white/10 disabled:opacity-35"
-              >
-                <RotateCcw size={13} />
-                恢复完整
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={saving || !hasExistingClip}
+                  onClick={() => void handleClearScope(activeCid > 0 ? "part" : "default")}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/12 px-3 py-2 text-xs text-white/75 transition hover:bg-white/10 disabled:opacity-35"
+                >
+                  <RotateCcw size={13} />
+                  {activeCid > 0 ? "清除此分 P 剪辑" : "清除默认剪辑"}
+                </button>
+                {confirmClearAll ? (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleClearScope("all_video")}
+                    className="inline-flex items-center gap-1 rounded-xl border border-rose-400/50 bg-rose-500/25 px-3 py-2 text-xs font-medium text-rose-100 transition hover:bg-rose-500/35"
+                  >
+                    <Trash2 size={12} />
+                    确认清除整视频全部剪辑
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => setConfirmClearAll(true)}
+                    className="inline-flex items-center gap-1 rounded-xl border border-white/10 px-2.5 py-2 text-[11px] text-white/50 transition hover:border-rose-400/35 hover:text-rose-200"
+                    title="清除该 BV 下所有分 P 与默认剪辑"
+                  >
+                    <Trash2 size={12} />
+                    清空整视频
+                  </button>
+                )}
+              </div>
 
               <div className="flex items-center gap-2">
                 <button

@@ -28,6 +28,34 @@ pub trait DecoderBackend: Send {
     fn decode_stereo_f32(&mut self, out: &mut Vec<f32>) -> Result<DecodeStatus, SonoraError>;
 }
 
+const MAX_CONSECUTIVE_DECODE_ERRORS: usize = 8;
+
+/// Recovers typed `SonoraError` from `SymphoniaError::IoError` so transport/auth/range failures
+/// are NEVER misclassified as container/codec corruption (`DecodeCorrupted`).
+fn map_symphonia_io_error(err: &std::io::Error, context: &str) -> SonoraError {
+    if let Some(typed) = err.get_ref().and_then(|inner| inner.downcast_ref::<SonoraError>()) {
+        return typed.clone();
+    }
+    match err.kind() {
+        std::io::ErrorKind::PermissionDenied => SonoraError::AuthRequired,
+        std::io::ErrorKind::TimedOut
+        | std::io::ErrorKind::ConnectionReset
+        | std::io::ErrorKind::ConnectionAborted
+        | std::io::ErrorKind::ConnectionRefused
+        | std::io::ErrorKind::BrokenPipe => SonoraError::Network(format!("{context}: {err}")),
+        std::io::ErrorKind::Interrupted => SonoraError::Audio("load cancelled".into()),
+        std::io::ErrorKind::InvalidData => SonoraError::Decode(format!("{context}: {err}")),
+        _ => SonoraError::Network(format!("{context}: {err}")),
+    }
+}
+
+fn map_symphonia_error(err: SymphoniaError, context: &str) -> SonoraError {
+    match err {
+        SymphoniaError::IoError(ref io_err) => map_symphonia_io_error(io_err, context),
+        other => SonoraError::Decode(format!("{context}: {other}")),
+    }
+}
+
 /// Pure-Rust Symphonia decoder supporting fMP4 (`.m4s`), Hi-Res FLAC, AAC, MP3, OGG, and PCM.
 pub struct SymphoniaDecoder {
     format: Box<dyn FormatReader>,
@@ -69,7 +97,7 @@ impl SymphoniaDecoder {
                 },
                 &MetadataOptions::default(),
             )
-            .map_err(|e| SonoraError::Decode(format!("failed to probe audio container: {e}")))?;
+            .map_err(|e| map_symphonia_error(e, "failed to probe audio container"))?;
 
         if let Some(flag) = seekable_flag {
             flag.store(true, Ordering::Release);
@@ -142,22 +170,28 @@ impl DecoderBackend for SymphoniaDecoder {
         let secs = position_ms / 1000;
         let frac = (position_ms % 1000) as f64 / 1000.0;
         let time = Time::new(secs, frac);
-        if let Err(accurate_err) = self.format.seek(
+        match self.format.seek(
             SeekMode::Accurate,
             SeekTo::Time {
                 time,
                 track_id: Some(self.track_id),
             },
         ) {
-            self.format
-                .seek(
-                    SeekMode::Coarse,
-                    SeekTo::Time {
-                        time,
-                        track_id: Some(self.track_id),
-                    },
-                )
-                .map_err(|_| SonoraError::Decode(format!("seek failed: {accurate_err}")))?;
+            Ok(_) => {}
+            Err(SymphoniaError::SeekError(_) | SymphoniaError::Unsupported(_)) => {
+                self.format
+                    .seek(
+                        SeekMode::Coarse,
+                        SeekTo::Time {
+                            time,
+                            track_id: Some(self.track_id),
+                        },
+                    )
+                    .map_err(|e| map_symphonia_error(e, "seek failed"))?;
+            }
+            Err(e) => {
+                return Err(map_symphonia_error(e, "seek failed"));
+            }
         }
         self.decoder.reset();
         Ok(())
@@ -165,6 +199,7 @@ impl DecoderBackend for SymphoniaDecoder {
 
     fn decode_stereo_f32(&mut self, out: &mut Vec<f32>) -> Result<DecodeStatus, SonoraError> {
         out.clear();
+        let mut consecutive_decode_errors = 0usize;
         loop {
             let packet = match self.format.next_packet() {
                 Ok(p) => p,
@@ -178,7 +213,7 @@ impl DecoderBackend for SymphoniaDecoder {
                     continue;
                 }
                 Err(e) => {
-                    return Err(SonoraError::Decode(format!("packet read error: {e}")));
+                    return Err(map_symphonia_error(e, "packet read error"));
                 }
             };
 
@@ -187,15 +222,26 @@ impl DecoderBackend for SymphoniaDecoder {
             }
 
             let decoded = match self.decoder.decode(&packet) {
-                Ok(d) => d,
-                Err(SymphoniaError::DecodeError(_)) => continue,
+                Ok(d) => {
+                    consecutive_decode_errors = 0;
+                    d
+                }
+                Err(SymphoniaError::DecodeError(msg)) => {
+                    consecutive_decode_errors += 1;
+                    if consecutive_decode_errors >= MAX_CONSECUTIVE_DECODE_ERRORS {
+                        return Err(SonoraError::Decode(format!(
+                            "corrupted audio stream ({consecutive_decode_errors} consecutive decode errors: {msg})"
+                        )));
+                    }
+                    continue;
+                }
                 Err(SymphoniaError::IoError(ref e))
                     if e.kind() == std::io::ErrorKind::UnexpectedEof =>
                 {
                     return Ok(DecodeStatus::Eof);
                 }
                 Err(e) => {
-                    return Err(SonoraError::Decode(format!("frame decode error: {e}")));
+                    return Err(map_symphonia_error(e, "frame decode error"));
                 }
             };
 
@@ -231,5 +277,234 @@ impl DecoderBackend for SymphoniaDecoder {
             }
             return Ok(DecodeStatus::Frames(frames));
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn make_test_flac_bytes(num_frames: usize) -> Vec<u8> {
+    fn crc8(data: &[u8]) -> u8 {
+        let mut crc = 0u8;
+        for &b in data {
+            crc ^= b;
+            for _ in 0..8 {
+                if (crc & 0x80) != 0 {
+                    crc = (crc << 1) ^ 0x07;
+                } else {
+                    crc <<= 1;
+                }
+            }
+        }
+        crc
+    }
+
+    fn crc16(data: &[u8]) -> u16 {
+        let mut crc = 0u16;
+        for &b in data {
+            crc ^= (b as u16) << 8;
+            for _ in 0..8 {
+                if (crc & 0x8000) != 0 {
+                    crc = (crc << 1) ^ 0x8005;
+                } else {
+                    crc <<= 1;
+                }
+            }
+        }
+        crc
+    }
+
+    let block_size = 4096u64;
+    let total_samples = (num_frames as u64) * block_size;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"fLaC");
+    // Last metadata block (0x80) | STREAMINFO (0), length = 34
+    out.extend_from_slice(&[0x80, 0x00, 0x00, 0x22]);
+    out.extend_from_slice(&(block_size as u16).to_be_bytes());
+    out.extend_from_slice(&(block_size as u16).to_be_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+    let packed: u64 = (44_100u64 << 44)
+        | (1u64 << 41)
+        | (15u64 << 36)
+        | (total_samples & ((1u64 << 36) - 1));
+    out.extend_from_slice(&packed.to_be_bytes());
+    out.extend_from_slice(&[0u8; 16]);
+
+    for idx in 0..num_frames {
+        let mut frame = Vec::with_capacity(16);
+        frame.extend_from_slice(&[0xFF, 0xF8, 0xC9, 0x18]);
+        if idx < 0x80 {
+            frame.push(idx as u8);
+        } else if idx < 0x800 {
+            frame.push(0xC0 | ((idx >> 6) as u8));
+            frame.push(0x80 | ((idx & 0x3F) as u8));
+        } else {
+            frame.push(0xE0 | ((idx >> 12) as u8));
+            frame.push(0x80 | (((idx >> 6) & 0x3F) as u8));
+            frame.push(0x80 | ((idx & 0x3F) as u8));
+        }
+        let c8 = crc8(&frame);
+        frame.push(c8);
+        // Left & right constant subframes
+        let sample = ((idx as i16).wrapping_mul(17)) & 0x0FFF;
+        frame.push(0x00);
+        frame.extend_from_slice(&sample.to_be_bytes());
+        frame.push(0x00);
+        frame.extend_from_slice(&sample.to_be_bytes());
+        let c16 = crc16(&frame);
+        frame.extend_from_slice(&c16.to_be_bytes());
+        out.extend_from_slice(&frame);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sonora_shared::PlaybackErrorKind;
+    use std::io::{Read, Seek, SeekFrom};
+
+    struct FaultInjectSource {
+        data: Vec<u8>,
+        pos: usize,
+        fault_at: Option<usize>,
+        fault_err: Option<SonoraError>,
+    }
+
+    impl Read for FaultInjectSource {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(at) = self.fault_at {
+                if self.pos >= at {
+                    let err = self
+                        .fault_err
+                        .clone()
+                        .unwrap_or_else(|| SonoraError::Network("disconnected".into()));
+                    let kind = match &err {
+                        SonoraError::AuthRequired => std::io::ErrorKind::PermissionDenied,
+                        SonoraError::Decode(_) => std::io::ErrorKind::InvalidData,
+                        _ => std::io::ErrorKind::ConnectionReset,
+                    };
+                    return Err(std::io::Error::new(kind, err));
+                }
+            }
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            let n = (self.data.len() - self.pos).min(buf.len());
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    impl Seek for FaultInjectSource {
+        fn seek(&mut self, style: SeekFrom) -> std::io::Result<u64> {
+            let next = match style {
+                SeekFrom::Start(n) => n as i64,
+                SeekFrom::Current(n) => self.pos as i64 + n,
+                SeekFrom::End(n) => self.data.len() as i64 + n,
+            };
+            if next < 0 {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "neg seek"));
+            }
+            self.pos = (next as usize).min(self.data.len());
+            Ok(self.pos as u64)
+        }
+    }
+
+    impl MediaSource for FaultInjectSource {
+        fn is_seekable(&self) -> bool {
+            true
+        }
+        fn byte_len(&self) -> Option<u64> {
+            Some(self.data.len() as u64)
+        }
+    }
+
+    #[test]
+    fn a02_decoder_distinguishes_eof_network_auth_and_decode_corruption() {
+        let valid_flac = make_test_flac_bytes(4);
+
+        // 1. Clean EOF
+        let mut dec_eof = SymphoniaDecoder::open(
+            Box::new(FaultInjectSource {
+                data: valid_flac.clone(),
+                pos: 0,
+                fault_at: None,
+                fault_err: None,
+            }),
+            Some("flac"),
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        let mut decoded_frames = 0usize;
+        loop {
+            match dec_eof.decode_stereo_f32(&mut out).unwrap() {
+                DecodeStatus::Frames(n) => decoded_frames += n,
+                DecodeStatus::Eof => break,
+            }
+        }
+        assert_eq!(decoded_frames, 4 * 4096);
+
+        // 2. Mid-stream network disconnect -> NetworkOffline (NOT Eof, NOT DecodeCorrupted!)
+        let mut dec_net = SymphoniaDecoder::open(
+            Box::new(FaultInjectSource {
+                data: valid_flac.clone(),
+                pos: 0,
+                fault_at: Some(valid_flac.len() - 10),
+                fault_err: Some(SonoraError::Network("socket reset mid-stream".into())),
+            }),
+            Some("flac"),
+        )
+        .unwrap();
+        let got_net_err = loop {
+            match dec_net.decode_stereo_f32(&mut out) {
+                Ok(DecodeStatus::Frames(_)) => continue,
+                Ok(DecodeStatus::Eof) => panic!("network disconnect must NOT masquerade as EOF"),
+                Err(e) => break e,
+            }
+        };
+        assert_eq!(
+            got_net_err.playback_error_kind(),
+            PlaybackErrorKind::NetworkOffline
+        );
+
+        // 3. Mid-stream 403/410 auth expiry -> AuthExpired
+        let mut dec_auth = SymphoniaDecoder::open(
+            Box::new(FaultInjectSource {
+                data: valid_flac.clone(),
+                pos: 0,
+                fault_at: Some(valid_flac.len() - 10),
+                fault_err: Some(SonoraError::AuthRequired),
+            }),
+            Some("flac"),
+        )
+        .unwrap();
+        let got_auth_err = loop {
+            match dec_auth.decode_stereo_f32(&mut out) {
+                Ok(DecodeStatus::Frames(_)) => continue,
+                Ok(DecodeStatus::Eof) => panic!("auth expiry must NOT masquerade as EOF"),
+                Err(e) => break e,
+            }
+        };
+        assert_eq!(
+            got_auth_err.playback_error_kind(),
+            PlaybackErrorKind::AuthExpired
+        );
+
+        // 4. Corrupted garbage container -> DecodeCorrupted
+        let bad_probe = SymphoniaDecoder::open(
+            Box::new(FaultInjectSource {
+                data: vec![0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x11, 0x22, 0x33],
+                pos: 0,
+                fault_at: None,
+                fault_err: None,
+            }),
+            Some("m4s"),
+        )
+        .err()
+        .expect("corrupted container must fail");
+        assert_eq!(
+            bad_probe.playback_error_kind(),
+            PlaybackErrorKind::DecodeCorrupted
+        );
     }
 }

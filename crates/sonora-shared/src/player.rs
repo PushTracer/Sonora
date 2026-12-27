@@ -28,6 +28,10 @@ impl PlaybackState {
 pub enum AudioQualityPref {
     #[default]
     AutoMax,
+    #[serde(
+        rename = "lossless_only_fallback_hq",
+        alias = "lossless_only_fallback_h_q"
+    )]
     LosslessOnlyFallbackHQ,
     HighAac,
     DataSaver,
@@ -70,6 +74,58 @@ pub struct PlayableTrack {
     pub clip_segments: Vec<crate::TrackClipSegment>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackErrorKind {
+    NetworkOffline,
+    AuthExpired,
+    QualityUnavailable,
+    DecodeCorrupted,
+    DeviceUnavailable,
+    Cancelled,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LoudnessMode {
+    #[default]
+    Track,
+    Album,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AudioDeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+    pub sample_rate: Option<u32>,
+    pub channels: Option<u16>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AudioDeviceStatus {
+    pub selected_device: Option<String>,
+    pub active_device_name: Option<String>,
+    pub sample_rate: Option<u32>,
+    pub channels: Option<u16>,
+    pub available: bool,
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TrackLoudnessInfo {
+    pub track_key: String,
+    pub album_key: String,
+    pub integrated_lufs: Option<f32>,
+    pub true_peak_dbtp: f32,
+    pub true_peak_linear: f32,
+    pub loudness_range_lu: f32,
+    #[serde(default)]
+    pub block_histogram_json: String,
+    pub updated_at: i64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PlaybackSnapshot {
     pub state: PlaybackState,
@@ -82,6 +138,8 @@ pub struct PlaybackSnapshot {
     pub muted: bool,
     pub current_track: Option<PlayableTrack>,
     pub error_message: Option<String>,
+    #[serde(default)]
+    pub error_kind: Option<PlaybackErrorKind>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -89,6 +147,27 @@ pub struct QueueSnapshot {
     pub items: Vec<PlayableTrack>,
     pub current_index: Option<usize>,
     pub mode: PlayMode,
+}
+
+pub const PLAYBACK_SESSION_KEY: &str = "playback_session_v1";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PersistedPlaybackSession {
+    pub items: Vec<PlayableTrack>,
+    #[serde(default)]
+    pub play_order: Vec<usize>,
+    #[serde(default)]
+    pub cursor: Option<usize>,
+    #[serde(default)]
+    pub current_index: Option<usize>,
+    #[serde(default)]
+    pub mode: PlayMode,
+    #[serde(default)]
+    pub position_ms: u64,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -146,10 +225,14 @@ pub enum SyncEvent {
     FoldersSynced { count: usize },
     FolderTracksSynced { media_id: i64, count: usize },
     AccountUpdated { is_logged_in: bool, is_vip: bool },
+    AccountSessionChanged { session: crate::AuthSessionSnapshot },
+    FavoriteStateChanged,
     QualityFallback { track_key: String, codec_label: String },
     PlaybackChanged { snapshot: PlaybackSnapshot },
     QueueChanged { queue: QueueSnapshot },
+    DeviceStatusChanged { status: AudioDeviceStatus },
     ThemeChanged { theme: crate::ThemeManifest },
+    UpdateChanged { status: crate::UpdateStatusSnapshot },
     CookieRefreshNeeded,
     Notice { level: String, message: String },
 }
@@ -177,6 +260,10 @@ pub struct PerfMetrics {
     pub underrun_count: u64,
 }
 
+fn default_loudness_target_lufs() -> f32 {
+    -14.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub quality_pref: AudioQualityPref,
@@ -185,12 +272,22 @@ pub struct AppSettings {
     pub close_to_tray: bool,
     pub crossfade_secs: f32,
     pub loudness_norm: bool,
+    #[serde(default = "default_loudness_target_lufs")]
+    pub loudness_target_lufs: f32,
+    #[serde(default)]
+    pub loudness_mode: LoudnessMode,
     pub volume: f32,
     pub eq: EqSettings,
     #[serde(default)]
     pub perf_monitor_enabled: bool,
     #[serde(default = "crate::default_active_theme_id")]
     pub active_theme_id: String,
+    #[serde(default)]
+    pub skip_on_error: bool,
+    #[serde(default)]
+    pub output_device_name: Option<String>,
+    #[serde(default)]
+    pub sync_remote_favorite_on_heart: bool,
 }
 
 impl Default for AppSettings {
@@ -202,10 +299,15 @@ impl Default for AppSettings {
             close_to_tray: true,
             crossfade_secs: 0.0,
             loudness_norm: false,
+            loudness_target_lufs: -14.0,
+            loudness_mode: LoudnessMode::Track,
             volume: 0.85,
             eq: EqSettings::default(),
             perf_monitor_enabled: false,
             active_theme_id: crate::default_active_theme_id(),
+            skip_on_error: false,
+            output_device_name: None,
+            sync_remote_favorite_on_heart: false,
         }
     }
 }

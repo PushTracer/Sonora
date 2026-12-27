@@ -83,15 +83,15 @@ pub async fn subscribe_sync_events(
     channel: Channel<SyncEvent>,
 ) -> Result<(), SonoraError> {
     let mut rx = state.sync_tx.subscribe();
-    let engine = state.audio.clone();
     tokio::spawn(async move {
         let mut consecutive_errs = 0u32;
         loop {
             match rx.recv().await {
                 Ok(evt) => {
-                    if !engine.is_spectrum_subscribed() {
-                        continue;
-                    }
+                    // Discrete low-frequency sync events (PlaybackChanged, QueueChanged,
+                    // DeviceStatusChanged, ThemeChanged, UpdateChanged, etc.) MUST always be
+                    // delivered even when the main window is hidden so tray-menu and background
+                    // listeners never drift out of sync (A05).
                     if channel.send(evt).is_err() {
                         consecutive_errs += 1;
                         if consecutive_errs >= MAX_CONSECUTIVE_SEND_ERRS {

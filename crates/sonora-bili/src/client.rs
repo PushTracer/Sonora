@@ -29,6 +29,8 @@ use crate::wbi::{encode_signed_wbi_query, extract_key_from_url};
 pub const CHROME_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 pub const BILI_REFERER: &str = "https://www.bilibili.com/";
 pub const BILI_ORIGIN: &str = "https://www.bilibili.com";
+pub const DEFAULT_API_BASE: &str = "https://api.bilibili.com";
+pub const DEFAULT_PASSPORT_BASE: &str = "https://passport.bilibili.com";
 const WBI_TTL_SECS: u64 = 24 * 60 * 60;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -88,10 +90,19 @@ pub struct BiliClient {
     credentials: Arc<RwLock<Option<BiliCredentials>>>,
     buvid: Arc<RwLock<Option<BuvidPair>>>,
     wbi_keys: Arc<RwLock<Option<WbiKeys>>>,
+    api_base: Arc<str>,
+    passport_base: Arc<str>,
 }
 
 impl BiliClient {
     pub fn new() -> Result<Self, SonoraError> {
+        Self::new_with_base_urls(DEFAULT_API_BASE, DEFAULT_PASSPORT_BASE)
+    }
+
+    pub fn new_with_base_urls(
+        api_base: impl Into<String>,
+        passport_base: impl Into<String>,
+    ) -> Result<Self, SonoraError> {
         let mut headers = HeaderMap::new();
         headers.insert(USER_AGENT, HeaderValue::from_static(CHROME_USER_AGENT));
         headers.insert(REFERER, HeaderValue::from_static(BILI_REFERER));
@@ -111,13 +122,26 @@ impl BiliClient {
             .allow_burst(NonZeroU32::new(8).unwrap());
         let limiter = Arc::new(RateLimiter::direct(quota));
 
+        let api_base_clean = api_base.into().trim_end_matches('/').to_string();
+        let passport_base_clean = passport_base.into().trim_end_matches('/').to_string();
+
         Ok(Self {
             http,
             limiter,
             credentials: Arc::new(RwLock::new(None)),
             buvid: Arc::new(RwLock::new(None)),
             wbi_keys: Arc::new(RwLock::new(None)),
+            api_base: Arc::from(api_base_clean),
+            passport_base: Arc::from(passport_base_clean),
         })
+    }
+
+    pub(crate) fn api_url(&self, path: &str) -> String {
+        format!("{}{}", self.api_base, path)
+    }
+
+    pub(crate) fn passport_url(&self, path: &str) -> String {
+        format!("{}{}", self.passport_base, path)
     }
 
     pub async fn set_credentials(&self, creds: Option<BiliCredentials>) {
@@ -137,6 +161,14 @@ impl BiliClient {
     }
 
     pub async fn build_cookie_header(&self) -> Option<String> {
+        let creds = self.credentials.read().await.clone();
+        self.build_cookie_header_for(creds.as_ref()).await
+    }
+
+    pub(crate) async fn build_cookie_header_for(
+        &self,
+        creds: Option<&BiliCredentials>,
+    ) -> Option<String> {
         let mut parts: Vec<String> = Vec::new();
         if let Some(b) = self.buvid.read().await.as_ref() {
             if !b.buvid3.is_empty() {
@@ -146,7 +178,7 @@ impl BiliClient {
                 parts.push(format!("buvid4={}", b.buvid4));
             }
         }
-        if let Some(c) = self.credentials.read().await.as_ref() {
+        if let Some(c) = creds {
             if !c.sessdata.is_empty() {
                 parts.push(format!("SESSDATA={}", c.sessdata));
             }
@@ -178,9 +210,8 @@ impl BiliClient {
             b_3: String,
             b_4: String,
         }
-        let data: SpiData = self
-            .get_json("https://api.bilibili.com/x/frontend/finger/spi")
-            .await?;
+        let url = self.api_url("/x/frontend/finger/spi");
+        let data: SpiData = self.get_json(&url).await?;
         *self.buvid.write().await = Some(BuvidPair {
             buvid3: data.b_3,
             buvid4: data.b_4,
@@ -221,6 +252,21 @@ impl BiliClient {
         self.wait_rate_limit().await;
         let mut req = self.http.get(url);
         if let Some(cookie) = self.build_cookie_header().await {
+            req = req.header(COOKIE, cookie);
+        }
+        req.send()
+            .await
+            .map_err(|e| SonoraError::Network(format!("HTTP GET failed: {e}")))
+    }
+
+    pub(crate) async fn send_get_raw_with_creds(
+        &self,
+        url: &str,
+        creds: Option<&BiliCredentials>,
+    ) -> Result<Response, SonoraError> {
+        self.wait_rate_limit().await;
+        let mut req = self.http.get(url);
+        if let Some(cookie) = self.build_cookie_header_for(creds).await {
             req = req.header(COOKIE, cookie);
         }
         req.send()

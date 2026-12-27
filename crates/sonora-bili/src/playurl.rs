@@ -330,4 +330,25 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn audio_quality_pref_wire_names_and_legacy_alias_roundtrip() {
+        let cases = [
+            (AudioQualityPref::AutoMax, "\"auto_max\""),
+            (
+                AudioQualityPref::LosslessOnlyFallbackHQ,
+                "\"lossless_only_fallback_hq\"",
+            ),
+            (AudioQualityPref::HighAac, "\"high_aac\""),
+            (AudioQualityPref::DataSaver, "\"data_saver\""),
+        ];
+        for (pref, wire) in cases {
+            assert_eq!(serde_json::to_string(&pref).unwrap(), wire);
+            assert_eq!(serde_json::from_str::<AudioQualityPref>(wire).unwrap(), pref);
+        }
+        // Legacy serialized name from 0.1.0 must still deserialize cleanly.
+        let legacy: AudioQualityPref =
+            serde_json::from_str("\"lossless_only_fallback_h_q\"").unwrap();
+        assert_eq!(legacy, AudioQualityPref::LosslessOnlyFallbackHQ);
+    }
 }

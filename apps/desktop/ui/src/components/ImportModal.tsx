@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   FolderHeart,
   Image as ImageIcon,
@@ -21,12 +22,16 @@ import {
   X,
 } from "lucide-react";
 import {
+  extractBiliTokens,
   ipcFavFetchRemoteFolders,
   ipcFavPreviewRemoteFolderPage,
   ipcPlaylistImportItems,
-  ipcResolveBiliInput,
+  ipcPlaylistSetSyncLink,
+  ipcResolveBiliVideo,
   ipcSearchBili,
+  ipcSearchCancel,
   ipcVideoGetParts,
+  isCancelledError,
   sonoraCoverUrl,
   type FavFolder,
   type FolderTrackItem,
@@ -92,11 +97,18 @@ export function ImportModal({
   // Manual tab state
   const [pasteInput, setPasteInput] = useState("");
   const [resolving, setResolving] = useState(false);
+  const [pasteWarnings, setPasteWarnings] = useState<
+    Array<{ id: string; message: string; track?: Track; parts?: TrackPart[] }>
+  >([]);
   const [searchKw, setSearchKw] = useState("");
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchItems, setSearchItems] = useState<Track[]>([]);
+  const [searchPage, setSearchPage] = useState(1);
+  const [searchHasMore, setSearchHasMore] = useState(false);
+  const [searchTotal, setSearchTotal] = useState(0);
   const [staged, setStaged] = useState<StagedEntry[]>([]);
   const [expandedParts, setExpandedParts] = useState<Record<string, TrackPart[]>>({});
+  const searchSeqRef = useRef(0);
 
   // Favorites tab state (fast title-first progressive streaming + deferred lazy covers)
   const [remoteFolders, setRemoteFolders] = useState<FavFolder[]>([]);
@@ -130,11 +142,14 @@ export function ImportModal({
     wasOpenRef.current = open;
     if (!open) {
       loadTokenRef.current += 1;
+      searchSeqRef.current += 1;
+      void ipcSearchCancel("import");
       return;
     }
     if (!justOpened) return;
 
     loadTokenRef.current += 1;
+    searchSeqRef.current += 1;
     pausedRef.current = false;
     seenBvidsRef.current = new Set();
     setTab(initialTab);
@@ -151,7 +166,12 @@ export function ImportModal({
     setFilterText("");
     setStaged([]);
     setSearchItems([]);
+    setSearchPage(1);
+    setSearchHasMore(false);
+    setSearchTotal(0);
+    setSearchLoading(false);
     setPasteInput("");
+    setPasteWarnings([]);
     setExpandedParts({});
     setTargetMode("default");
     setTargetPlaylistId(customPlaylists[0]?.id ?? "");
@@ -175,12 +195,20 @@ export function ImportModal({
     }
   };
 
+  // Enforce account isolation in UI when active account changes or logs out.
+  useEffect(() => {
+    setRemoteFolders([]);
+    setChosenFolder(null);
+    setFolderItems([]);
+    setFoldersError(null);
+  }, [account?.mid]);
+
   useEffect(() => {
     if (open && tab === "favorites" && account && remoteFolders.length === 0 && !loadingFolders) {
       void loadRemoteFolders();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, tab, account]);
+  }, [open, tab, account?.mid]);
 
   const streamFolderPages = async (folder: FavFolder, startPage: number) => {
     const token = ++loadTokenRef.current;
@@ -281,49 +309,86 @@ export function ImportModal({
   };
 
   const handleParsePaste = async () => {
-    const tokens = pasteInput
-      .split(/[\s,;，；]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const tokens = extractBiliTokens(pasteInput);
     if (tokens.length === 0) return;
 
     setResolving(true);
+    const warnings: Array<{ id: string; message: string; track?: Track; parts?: TrackPart[] }> = [];
+    let stagedAny = false;
     try {
-      for (const token of tokens) {
-        const resolved = await ipcResolveBiliInput(token);
-        if (resolved.kind === "bvid") {
-          const { track, parts } = await ipcVideoGetParts(resolved.bvid);
-          if (resolved.page && parts[resolved.page - 1]) {
-            const p = parts[resolved.page - 1];
-            addStaged(track, p.cid, p.part_title || track.title);
+      for (let i = 0; i < tokens.length; i += 1) {
+        const token = tokens[i];
+        try {
+          const resolved = await ipcResolveBiliVideo(token);
+          if (resolved.parts.length > 1) {
+            setExpandedParts((prev) => ({ ...prev, [resolved.track.bvid]: resolved.parts }));
+          }
+          if (resolved.page_out_of_range) {
+            warnings.push({
+              id: `${resolved.track.bvid}-${i}`,
+              message: `${resolved.track.title}（${resolved.track.bvid}）：${resolved.warning ?? "指定分 P 超出范围"}`,
+              track: resolved.track,
+              parts: resolved.parts,
+            });
+            continue;
+          }
+          if (resolved.selected_part) {
+            const label =
+              resolved.requested_page != null
+                ? resolved.selected_part.part_title || `P${resolved.selected_part.page_num}`
+                : null;
+            addStaged(resolved.track, resolved.selected_part.cid, label);
           } else {
-            addStaged(track, parts[0]?.cid ?? 0, null);
+            addStaged(resolved.track, resolved.parts[0]?.cid ?? 0, null);
           }
-          if (parts.length > 1) {
-            setExpandedParts((prev) => ({ ...prev, [track.bvid]: parts }));
-          }
+          stagedAny = true;
+        } catch (err) {
+          warnings.push({
+            id: `err-${i}`,
+            message: `「${token}」解析失败：${errMsg(err)}`,
+          });
         }
       }
-      setPasteInput("");
-    } catch (err) {
-      onError(err);
+      setPasteWarnings(warnings);
+      if (stagedAny && warnings.length === 0) {
+        setPasteInput("");
+      }
     } finally {
       setResolving(false);
     }
   };
 
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!searchKw.trim()) return;
+  const handleCancelSearch = () => {
+    searchSeqRef.current += 1;
+    setSearchLoading(false);
+    void ipcSearchCancel("import");
+  };
+
+  const runImportSearch = async (keyword: string, page: number) => {
+    const trimmed = keyword.trim();
+    if (!trimmed) return;
+    const seq = ++searchSeqRef.current;
     setSearchLoading(true);
     try {
-      const res = await ipcSearchBili(searchKw.trim(), 1);
-      setSearchItems(res.items.slice(0, 12));
+      const res = await ipcSearchBili(trimmed, Math.max(1, page), "import");
+      if (searchSeqRef.current !== seq) return;
+      setSearchItems(res.items);
+      setSearchPage(res.page);
+      setSearchHasMore(res.has_more);
+      setSearchTotal(res.total);
     } catch (err) {
+      if (searchSeqRef.current !== seq || isCancelledError(err)) return;
       onError(err);
     } finally {
-      setSearchLoading(false);
+      if (searchSeqRef.current === seq) {
+        setSearchLoading(false);
+      }
     }
+  };
+
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runImportSearch(searchKw, 1);
   };
 
   const handleToggleExpand = async (track: Track) => {
@@ -404,6 +469,14 @@ export function ImportModal({
         importItems,
         targetMode === "default" ? false : alsoAddToDefault,
       );
+      if (tab === "favorites" && chosenFolder && result.id !== DEFAULT_LIBRARY_ID) {
+        void ipcPlaylistSetSyncLink(
+          result.id,
+          chosenFolder.media_id,
+          chosenFolder.kind,
+          chosenFolder.title,
+        ).catch(() => {});
+      }
       onImported(result);
       onClose();
     } catch (err) {
@@ -494,6 +567,38 @@ export function ImportModal({
                         解析并加入待导入
                       </button>
                     </div>
+                    {pasteWarnings.length > 0 && (
+                      <div className="mt-2.5 space-y-2">
+                        {pasteWarnings.map((w) => (
+                          <div
+                            key={w.id}
+                            className="rounded-xl border border-amber-400/35 bg-amber-500/12 px-3 py-2 text-[11px] text-amber-100"
+                          >
+                            <div className="flex items-start gap-1.5">
+                              <AlertCircle size={13} className="mt-0.5 shrink-0 text-amber-300" />
+                              <span className="flex-1">{w.message}</span>
+                            </div>
+                            {w.track && w.parts && w.parts.length > 0 && (
+                              <div className="mt-2 flex flex-wrap gap-1.5">
+                                {w.parts.map((p) => (
+                                  <button
+                                    key={p.cid}
+                                    type="button"
+                                    onClick={() => {
+                                      addStaged(w.track!, p.cid, p.part_title || `P${p.page_num}`);
+                                      setPasteWarnings((prev) => prev.filter((item) => item.id !== w.id));
+                                    }}
+                                    className="rounded-lg border border-amber-300/30 bg-black/25 px-2 py-0.5 text-[10px] text-amber-50 hover:bg-indigo-500/45"
+                                  >
+                                    + P{p.page_num} {p.part_title || `分 P ${p.page_num}`}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {/* Keyword search */}
@@ -507,19 +612,53 @@ export function ImportModal({
                         className="w-full rounded-xl border border-white/10 bg-white/[0.05] py-2 pl-9 pr-3 text-xs text-white placeholder-white/35 outline-none focus:border-indigo-400/60"
                       />
                     </div>
-                    <button
-                      type="submit"
-                      disabled={searchLoading}
-                      className="rounded-xl border border-white/12 bg-white/[0.08] px-4 py-2 text-xs text-white hover:bg-white/15"
-                    >
-                      {searchLoading ? "搜索中…" : "搜索"}
-                    </button>
+                    {searchLoading ? (
+                      <button
+                        type="button"
+                        onClick={handleCancelSearch}
+                        className="inline-flex items-center gap-1 rounded-xl border border-rose-400/35 bg-rose-500/20 px-4 py-2 text-xs text-rose-100 hover:bg-rose-500/30"
+                      >
+                        <Loader2 size={12} className="animate-spin" />
+                        取消
+                      </button>
+                    ) : (
+                      <button
+                        type="submit"
+                        className="rounded-xl border border-white/12 bg-white/[0.08] px-4 py-2 text-xs text-white hover:bg-white/15"
+                      >
+                        搜索
+                      </button>
+                    )}
                   </form>
 
                   {searchItems.length > 0 && (
                     <div className="space-y-1">
-                      <div className="px-1 text-[10px] font-medium uppercase tracking-wider text-white/40">
-                        搜索结果（点击加入待导入）
+                      <div className="flex items-center justify-between px-1 text-[10px] font-medium uppercase tracking-wider text-white/40">
+                        <span>
+                          搜索结果 · 第 {searchPage} 页（{searchItems.length} 条{searchTotal > 0 ? ` / 共约 ${searchTotal} 条` : ""}）
+                        </span>
+                        {(searchPage > 1 || searchHasMore) && (
+                          <div className="flex items-center gap-1 normal-case">
+                            <button
+                              type="button"
+                              disabled={searchLoading || searchPage <= 1}
+                              onClick={() => void runImportSearch(searchKw, searchPage - 1)}
+                              className="inline-flex items-center gap-0.5 rounded bg-white/10 px-2 py-0.5 text-[10px] text-white/80 hover:bg-white/15 disabled:opacity-35"
+                            >
+                              <ChevronLeft size={11} />
+                              上一页
+                            </button>
+                            <button
+                              type="button"
+                              disabled={searchLoading || !searchHasMore}
+                              onClick={() => void runImportSearch(searchKw, searchPage + 1)}
+                              className="inline-flex items-center gap-0.5 rounded bg-white/10 px-2 py-0.5 text-[10px] text-white/80 hover:bg-white/15 disabled:opacity-35"
+                            >
+                              下一页
+                              <ChevronRight size={11} />
+                            </button>
+                          </div>
+                        )}
                       </div>
                       {searchItems.map((t) => (
                         <div

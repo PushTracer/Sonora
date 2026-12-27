@@ -177,6 +177,8 @@ cargo build --release -p sonora-desktop
 
 ## 路线图
 
+详细计划见[开发手册](docs/development/README.md)和[分阶段任务清单](docs/development/TASKS.md)。其中包含更新检查、播放可靠性、曲库保护、性能验收与发布流程。
+
 - [x] 原生 Range 流式 fMP4 播放与时间码多段截取
 - [x] 精选自建曲库与分页收藏夹/合集导入
 - [x] B 站 CC 字幕 + LRCLIB / 网易云歌词 + 手动编辑

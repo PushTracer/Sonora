@@ -29,6 +29,7 @@ impl CoverSize {
 pub struct CacheManager {
     root_dir: PathBuf,
     covers_dir: PathBuf,
+    custom_covers_dir: PathBuf,
     audio_dir: PathBuf,
 }
 
@@ -36,14 +37,18 @@ impl CacheManager {
     pub fn new(root_dir: impl Into<PathBuf>) -> Result<Self, SonoraError> {
         let root_dir = root_dir.into();
         let covers_dir = root_dir.join("covers");
+        let custom_covers_dir = root_dir.join("custom_covers");
         let audio_dir = root_dir.join("audio");
         std::fs::create_dir_all(&covers_dir)
             .map_err(|e| SonoraError::Cache(format!("failed to create covers dir: {e}")))?;
+        std::fs::create_dir_all(&custom_covers_dir)
+            .map_err(|e| SonoraError::Cache(format!("failed to create custom covers dir: {e}")))?;
         std::fs::create_dir_all(&audio_dir)
             .map_err(|e| SonoraError::Cache(format!("failed to create audio dir: {e}")))?;
         Ok(Self {
             root_dir,
             covers_dir,
+            custom_covers_dir,
             audio_dir,
         })
     }
@@ -61,6 +66,12 @@ impl CacheManager {
     }
 
     pub fn cover_path(&self, hash: &str, size: CoverSize) -> PathBuf {
+        if let Some(rest) = hash.strip_prefix("c_") {
+            let safe_hex: String = rest.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+            return self
+                .custom_covers_dir
+                .join(format!("{safe_hex}_{}.webp", size.suffix()));
+        }
         let safe_hash: String = hash
             .chars()
             .filter(|c| c.is_ascii_hexdigit())
@@ -157,11 +168,22 @@ fn clear_dir_files(dir: &Path) -> Result<(), SonoraError> {
     }
     let entries = std::fs::read_dir(dir)
         .map_err(|e| SonoraError::Cache(format!("failed to read cache dir: {e}")))?;
+    let mut failed = 0usize;
+    let mut last_err: Option<String> = None;
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_file() {
-            let _ = std::fs::remove_file(path);
+            if let Err(e) = std::fs::remove_file(&path) {
+                failed += 1;
+                last_err = Some(e.to_string());
+            }
         }
+    }
+    if failed > 0 {
+        return Err(SonoraError::Cache(format!(
+            "有 {failed} 个缓存文件正在播放或被占用，未能清理（{}）",
+            last_err.unwrap_or_default()
+        )));
     }
     Ok(())
 }

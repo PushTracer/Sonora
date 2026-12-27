@@ -3,6 +3,7 @@ pub mod error;
 pub mod media;
 pub mod player;
 pub mod theme;
+pub mod update;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -23,3 +24,4 @@ pub use error::SonoraError;
 pub use media::*;
 pub use player::*;
 pub use theme::*;
+pub use update::*;

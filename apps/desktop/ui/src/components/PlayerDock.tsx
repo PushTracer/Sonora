@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
 import {
+  AlertCircle,
   Disc3,
   ListMusic,
   Loader2,
@@ -8,6 +9,7 @@ import {
   Play,
   Repeat,
   Repeat1,
+  RotateCcw,
   Scissors,
   Shuffle,
   SkipBack,
@@ -19,6 +21,7 @@ import {
 import {
   ipcPlayerNext,
   ipcPlayerPrev,
+  ipcPlayerRetry,
   ipcPlayerSeek,
   ipcPlayerSetMode,
   ipcPlayerSetMute,
@@ -26,6 +29,7 @@ import {
   ipcPlayerTogglePause,
   sonoraCoverUrl,
   type PlayMode,
+  type PlaybackErrorKind,
 } from "../lib/ipc";
 import { latestTick, subscribeLiveTick } from "../lib/liveBus";
 import { SPRING_FLUID } from "../lib/motion";
@@ -55,6 +59,23 @@ function parseTimeMs(input: string): number | null {
 
 const MODE_CYCLE: PlayMode[] = ["sequential", "repeat_all", "repeat_one", "shuffle"];
 
+function errorKindLabel(kind: PlaybackErrorKind | null): string {
+  switch (kind) {
+    case "network_offline":
+      return "网络异常";
+    case "auth_expired":
+      return "登录/鉴权已过期";
+    case "quality_unavailable":
+      return "当前音质不可用";
+    case "decode_corrupted":
+      return "音频流损坏";
+    case "device_unavailable":
+      return "音频设备不可用";
+    default:
+      return "播放失败";
+  }
+}
+
 interface PlayerDockProps {
   onOpenClipEditor?: () => void;
 }
@@ -67,6 +88,9 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
   const state = usePlayerStore((s) => s.state);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const quality = usePlayerStore((s) => s.quality);
+  const deviceStatus = usePlayerStore((s) => s.deviceStatus);
+  const errorKind = usePlayerStore((s) => s.errorKind);
+  const errorMessage = usePlayerStore((s) => s.errorMessage);
   const durationMs = usePlayerStore((s) => s.durationMs);
   const volume = usePlayerStore((s) => s.volume);
   const muted = usePlayerStore((s) => s.muted);
@@ -122,6 +146,7 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
 
   const coverSrc = currentTrack ? sonoraCoverUrl(currentTrack.cover_hash, 256) : null;
   const isBuffering = state === "buffering";
+  const isError = state === "error";
   const isPlaying = state === "playing" || isBuffering;
 
   const handleCycleMode = () => {
@@ -238,7 +263,24 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
                   : currentTrack.owner_name
                 : "Sonora Rust Audio Engine"}
             </span>
-            {isBuffering && !quality ? (
+            {isError ? (
+              <span
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-rose-400/40 bg-rose-500/20 px-2 py-0.5 text-[10px] font-medium text-rose-100"
+                title={errorMessage ?? undefined}
+              >
+                <AlertCircle size={10} />
+                <span>{errorKindLabel(errorKind)}</span>
+                <button
+                  type="button"
+                  onClick={() => void ipcPlayerRetry()}
+                  className="ml-0.5 inline-flex items-center gap-0.5 rounded-full bg-rose-400/25 px-1.5 py-0.5 text-[10px] text-white transition hover:bg-rose-400/45"
+                  title="重新加载当前曲目"
+                >
+                  <RotateCcw size={9} />
+                  重试
+                </button>
+              </span>
+            ) : isBuffering && !quality ? (
               <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-indigo-400/35 bg-indigo-500/20 px-2 py-0.5 text-[10px] font-medium text-indigo-200">
                 <Loader2 size={10} className="animate-spin" />
                 正在缓冲…
@@ -273,12 +315,14 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
           </button>
           <button
             type="button"
-            onClick={() => void ipcPlayerTogglePause()}
+            onClick={() => void (isError ? ipcPlayerRetry() : ipcPlayerTogglePause())}
             className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-neutral-950 shadow-lg transition hover:scale-105 active:scale-95"
-            aria-label={isPlaying ? "暂停" : "播放"}
+            aria-label={isError ? "重试播放" : isPlaying ? "暂停" : "播放"}
           >
             {isBuffering ? (
               <Loader2 size={16} strokeWidth={2.2} className="animate-spin" />
+            ) : isError ? (
+              <RotateCcw size={15} strokeWidth={2.2} />
             ) : isPlaying ? (
               <Pause size={16} strokeWidth={2.2} />
             ) : (
@@ -432,10 +476,23 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
         <button
           type="button"
           onClick={() => setSettingsOpen(true)}
-          className="rounded-full p-1.5 text-white/55 transition hover:bg-white/10 hover:text-white"
-          title="均衡器与音质设置"
+          className={`relative rounded-full p-1.5 transition hover:bg-white/10 ${
+            deviceStatus && !deviceStatus.available
+              ? "text-amber-300"
+              : "text-white/55 hover:text-white"
+          }`}
+          title={
+            deviceStatus && !deviceStatus.available
+              ? `输出设备不可用：${deviceStatus.error_message ?? "请检查音频设备"}`
+              : deviceStatus?.active_device_name
+                ? `输出设备：${deviceStatus.active_device_name} (${deviceStatus.sample_rate ?? "?"} Hz)`
+                : "均衡器、输出设备与音质设置"
+          }
         >
           <SlidersHorizontal size={15} strokeWidth={1.75} />
+          {deviceStatus && !deviceStatus.available && (
+            <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-amber-400" />
+          )}
         </button>
         <button
           type="button"
