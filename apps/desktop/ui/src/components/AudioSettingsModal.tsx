@@ -95,6 +95,12 @@ export function AudioSettingsModal() {
 
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [cache, setCache] = useState<CacheStats | null>(null);
+  const [clearTarget, setClearTarget] = useState<"covers" | "audio" | null>(null);
+  const [clearing, setClearing] = useState(false);
+  const [cacheNotice, setCacheNotice] = useState("");
+  useEffect(() => {
+    if (!open) { setClearTarget(null); setCacheNotice(""); }
+  }, [open]);
   const [devices, setDevices] = useState<AudioDeviceInfo[]>([]);
   const [deviceStatus, setDeviceStatus] = useState<AudioDeviceStatus | null>(null);
   const [deviceBusy, setDeviceBusy] = useState(false);
@@ -237,9 +243,20 @@ export function AudioSettingsModal() {
     }
   };
 
-  const handleClearCache = async (covers: boolean, audio: boolean) => {
-    const next = await ipcCacheClear(covers, audio);
-    setCache(next);
+  const handleClearCache = async () => {
+    if (!clearTarget || clearing) return;
+    setClearing(true);
+    try {
+      const next = await ipcCacheClear(clearTarget === "covers", clearTarget === "audio");
+      setCache(next);
+      setCacheNotice(clearTarget === "audio" ? "已清理闲置音频缓存，保留播放和预热中的文件。" : "已清理下载的封面，自定义封面已保留。");
+    } catch (err) {
+      setCacheNotice(err && typeof err === "object" && "message" in err ? String(err.message) : String(err));
+      await ipcCacheGetStats().then(setCache).catch(() => {});
+    } finally {
+      setClearing(false);
+      setClearTarget(null);
+    }
   };
 
   return (
@@ -634,7 +651,8 @@ export function AudioSettingsModal() {
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() => void handleClearCache(true, false)}
+                    disabled={clearing}
+                    onClick={() => { setClearTarget("covers"); setCacheNotice(""); }}
                     className="inline-flex items-center gap-1 rounded-lg border border-white/12 px-2.5 py-1 text-white/75 hover:bg-white/10"
                   >
                     <Trash2 size={12} />
@@ -642,13 +660,20 @@ export function AudioSettingsModal() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => void handleClearCache(false, true)}
+                    disabled={clearing}
+                    onClick={() => { setClearTarget("audio"); setCacheNotice(""); }}
                     className="inline-flex items-center gap-1 rounded-lg border border-rose-400/30 bg-rose-500/15 px-2.5 py-1 text-rose-200 hover:bg-rose-500/25"
                   >
                     <Trash2 size={12} />
                     清音频缓存
                   </button>
                 </div>
+                {clearTarget && <div className="flex w-full items-center gap-3 text-white/70">
+                  <span className="flex-1">清理{clearTarget === "audio" ? "闲置音频" : "下载的封面"}缓存？保留曲库、自定义封面、歌词、剪辑和历史。需要时将重新下载。</span>
+                  <button disabled={clearing} onClick={() => setClearTarget(null)}>取消清理</button>
+                  <button disabled={clearing} className="rounded-lg bg-rose-500/20 px-3 py-2 text-rose-200" onClick={() => void handleClearCache()}>确认清理</button>
+                </div>}
+                {cacheNotice && <p role="status" className="w-full text-white/75">{cacheNotice}</p>}
               </section>
             )}
 

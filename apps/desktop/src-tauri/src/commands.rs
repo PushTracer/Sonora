@@ -117,8 +117,17 @@ pub async fn auth_verify_session(
     Ok(snap)
 }
 
+fn require_main(window: &tauri::WebviewWindow) -> Result<(), SonoraError> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err(SonoraError::InvalidInput("仅主窗口可管理本地数据".into()))
+    }
+}
+
 #[tauri::command]
-pub async fn auth_logout(state: State<'_, AppState>) -> Result<(), SonoraError> {
+pub async fn auth_logout(window: tauri::WebviewWindow, state: State<'_, AppState>) -> Result<(), SonoraError> {
+    require_main(&window)?;
     state.auth.logout().await
 }
 
@@ -1260,10 +1269,36 @@ pub async fn player_probe_quality(
 
 #[tauri::command]
 pub async fn play_history_list(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     limit: Option<i64>,
 ) -> Result<Vec<PlayHistoryEntry>, SonoraError> {
-    state.db.list_play_history(limit.unwrap_or(50)).await
+    require_main(&window)?;
+    state.db.list_play_history(limit.unwrap_or(50).clamp(1, 500)).await
+}
+
+#[tauri::command]
+pub async fn history_page(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    search: String,
+    page: i64,
+    through_id: Option<i64>,
+) -> Result<sonora_store::db::history::HistoryPage, SonoraError> {
+    require_main(&window)?;
+    state.db.history_page(&search, page, through_id).await
+}
+
+#[tauri::command]
+pub async fn history_delete(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    ids: Vec<i64>,
+    all: bool,
+    through_id: i64,
+) -> Result<u64, SonoraError> {
+    require_main(&window)?;
+    state.db.delete_history(&ids, all, through_id).await
 }
 
 // ---- Search / Video ----
@@ -1677,30 +1712,44 @@ pub async fn settings_update(
     let _ = state.cache.evict_covers_lru(settings.cover_cache_limit_bytes);
     let _ = state
         .db
-        .reconcile_audio_cache(state.cache.audio_dir(), settings.audio_cache_limit_bytes, &[])
+        .reconcile_audio_cache(state.cache.audio_dir(), settings.audio_cache_limit_bytes,
+            &state.audio.protected_cache_keys()?)
         .await;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn cache_get_stats(state: State<'_, AppState>) -> Result<CacheStats, SonoraError> {
-    state.cache.get_stats()
+    let cache = state.cache.clone();
+    tokio::task::spawn_blocking(move || cache.get_stats())
+        .await.map_err(|e| SonoraError::Cache(e.to_string()))?
 }
 
 #[tauri::command]
 pub async fn cache_clear(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     covers: bool,
     audio: bool,
 ) -> Result<CacheStats, SonoraError> {
-    if covers {
-        state.cache.clear_covers()?;
-    }
+    require_main(&window)?;
+    let cache = state.cache.clone();
+    let engine = state.audio.clone();
+    let (stats, mut protected) = tokio::task::spawn_blocking(move || {
+        if covers {
+            cache.clear_covers()?;
+        }
+        let protected = engine.protected_cache_keys()?;
+        if audio {
+            cache.clear_audio_except(&protected)?;
+        }
+        Ok::<_, SonoraError>((cache.get_stats()?, protected))
+    }).await.map_err(|e| SonoraError::Cache(e.to_string()))??;
     if audio {
-        state.cache.clear_audio_files()?;
-        state.db.clear_audio_cache_entries().await?;
+        protected.extend(state.audio.protected_cache_keys()?);
+        state.db.clear_audio_cache_except(&protected).await?;
     }
-    state.cache.get_stats()
+    Ok(stats)
 }
 
 #[tauri::command]

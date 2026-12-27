@@ -22,6 +22,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 
 pub mod backup;
+pub mod history;
 
 pub const DEFAULT_LIBRARY_ID: &str = "default_library";
 pub const DEFAULT_LIBRARY_TITLE: &str = "自建曲库";
@@ -6055,8 +6056,15 @@ impl Database {
             .await
     }
 
-    pub async fn clear_audio_cache_entries(&self) -> Result<(), SonoraError> {
-        sqlx::query("DELETE FROM audio_cache_entries")
+    pub async fn clear_audio_cache_except(&self, protected: &[String]) -> Result<(), SonoraError> {
+        let mut q = QueryBuilder::<Sqlite>::new("DELETE FROM audio_cache_entries");
+        if !protected.is_empty() {
+            q.push(" WHERE cache_key NOT IN (");
+            let mut args = q.separated(",");
+            for key in protected { args.push_bind(key); }
+            q.push(")");
+        }
+        q.build()
             .execute(&self.pool)
             .await
             .map_err(db_err)?;

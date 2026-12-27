@@ -873,7 +873,7 @@ export function sonoraCoverUrl(hash: string | null, size: 256 | 800 = 256): stri
 
 export async function ipcPing(): Promise<PingResponse> {
   if (!isTauriEnv()) {
-    return { status: "browser-preview", version: "0.1.4", engine: "mock" };
+    return { status: "browser-preview", version: "0.1.5", engine: "mock" };
   }
   return invoke<PingResponse>("ping");
 }
@@ -1250,8 +1250,20 @@ export const ipcPlayerGetQueue = () =>
   isTauriEnv() ? invoke<QueueSnapshot>("player_get_queue") : Promise.resolve(null);
 export const ipcProbeQuality = (bvid: string, cid: number, pref: AudioQualityPref = "auto_max") =>
   invoke<AudioQualityInfo>("player_probe_quality", { bvid, cid, pref });
-export const ipcPlayHistoryList = (limit = 50) =>
-  isTauriEnv() ? invoke<PlayHistoryEntry[]>("play_history_list", { limit }) : Promise.resolve([]);
+export interface HistoryPage {
+  entries: PlayHistoryEntry[];
+  total: number;
+  tracks: number;
+  owners: number;
+  through_id: number;
+  page: number;
+  pages: number;
+}
+export const ipcHistoryPage = (search: string, page: number, throughId: number | null) =>
+  isTauriEnv() ? invoke<HistoryPage>("history_page", { search, page, throughId })
+    : Promise.resolve<HistoryPage>({ entries: [], total: 0, tracks: 0, owners: 0, through_id: 0, page: 1, pages: 1 });
+export const ipcHistoryDelete = (ids: number[], all: boolean, throughId: number) =>
+  invoke<number>("history_delete", { ids, all, throughId });
 
 // ---- Search & video ----
 export const ipcSearchBili = (keyword: string, page = 1, scope?: string) =>

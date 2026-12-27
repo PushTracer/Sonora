@@ -944,6 +944,8 @@ pub fn run() {
             commands::player_get_queue,
             commands::player_probe_quality,
             commands::play_history_list,
+            commands::history_page,
+            commands::history_delete,
             commands::search_bili,
             commands::search_cancel,
             commands::resolve_bili_input,

@@ -15,7 +15,6 @@ import {
   ListPlus,
   Loader2,
   Minus,
-  Play,
   Plus,
   Search,
   Sparkles,
@@ -34,7 +33,6 @@ import {
   ipcFavSetSyncRemoteOnHeart,
   ipcFavToggleHeart,
   ipcPing,
-  ipcPlayHistoryList,
   ipcPlayerGetDeviceStatus,
   ipcPlayerGetQueue,
   ipcPlayerGetSnapshot,
@@ -83,6 +81,7 @@ import { useUiStore } from "./store/uiStore";
 import { useUpdateStore } from "./store/updateStore";
 import { hydrateCachedTheme } from "./lib/themeRuntime";
 import { AudioSettingsModal } from "./components/AudioSettingsModal";
+import { HistoryPanel } from "./components/HistoryPanel";
 import { ClipEditorModal } from "./components/ClipEditorModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { ImportModal, type ImportModalTab } from "./components/ImportModal";
@@ -107,7 +106,6 @@ export function App() {
   const setVerifying = useAuthStore((s) => s.setVerifying);
 
   const playlists = useLibraryStore((s) => s.playlists);
-  const history = useLibraryStore((s) => s.history);
   const selectedPlaylistId = useLibraryStore((s) => s.selectedPlaylistId);
   const playlistTracks = useLibraryStore((s) => s.playlistTracks);
   const smartPlaylists = useLibraryStore((s) => s.smartPlaylists);
@@ -126,7 +124,8 @@ export function App() {
 
   const setFolders = useLibraryStore((s) => s.setFolders);
   const setPlaylists = useLibraryStore((s) => s.setPlaylists);
-  const setHistory = useLibraryStore((s) => s.setHistory);
+  const logoutDialog = useRef<HTMLDialogElement>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
   const setSelectedPlaylistId = useLibraryStore((s) => s.setSelectedPlaylistId);
   const setPlaylistTracks = useLibraryStore((s) => s.setPlaylistTracks);
   const setSearchResults = useLibraryStore((s) => s.setSearchResults);
@@ -876,14 +875,18 @@ export function App() {
     await refreshSmartPlaylists();
   };
 
-  const handleSelectHistory = async () => {
-    setViewMode("history");
-    const list = await ipcPlayHistoryList(60);
-    setHistory(list);
-  };
-
   const handleLogout = async () => {
-    await ipcAuthLogout();
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await ipcAuthLogout();
+    } catch (err) {
+      showError(err);
+      return;
+    } finally {
+      logoutDialog.current?.close();
+      setLoggingOut(false);
+    }
     setSession({
       state: "logged_out",
       account: null,
@@ -1131,9 +1134,9 @@ export function App() {
               })
               .catch(showError)
           }
-          onSelectHistory={() => void handleSelectHistory()}
+          onSelectHistory={() => setViewMode("history")}
           onVerifySession={() => void handleVerifySession()}
-          onLogout={() => void handleLogout()}
+          onLogout={() => logoutDialog.current?.showModal()}
         />
 
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/[0.06] bg-white/[0.025] p-5">
@@ -1189,7 +1192,7 @@ export function App() {
               <h1 className="text-xl font-semibold tracking-tight text-white">{heading}</h1>
               <p className="mt-0.5 text-xs text-white/45 tabular-nums">
                 {viewMode === "history"
-                  ? `${history.length} 条播放记录`
+                  ? "按播放时间倒序 · 同一视频的不同分 P 分开统计"
                   : viewMode === "search"
                     ? `第 ${searchPage} 页 · 显示 ${displayedTracks.length} 首${searchTotal > rawDisplayedTracks.length ? ` / 共约 ${searchTotal} 条` : ""}`
                     : libraryFilter.trim()
@@ -1380,45 +1383,11 @@ export function App() {
           )}
 
           {viewMode === "history" ? (
-            <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1">
-              {history.length === 0 ? (
-                <div className="flex h-full flex-col items-center justify-center text-xs text-white/40">
-                  暂无播放历史
-                </div>
-              ) : (
-                history.map((h) => (
-                  <button
-                    key={h.id}
-                    type="button"
-                    onClick={() =>
-                      void resolveAndPlayTrack(
-                        {
-                          bvid: h.bvid,
-                          aid: 0,
-                          title: h.title,
-                          owner_mid: 0,
-                          owner_name: h.owner_name,
-                          cover_url: "",
-                          cover_hash: h.cover_hash,
-                          duration_sec: 0,
-                          page_count: 1,
-                          is_invalid: false,
-                          palette: null,
-                          updated_at: h.played_at,
-                        },
-                        undefined,
-                        h.cid,
-                      )
-                    }
-                    className="glass-card flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-xs transition"
-                  >
-                    <Play size={12} className="shrink-0 text-indigo-300" />
-                    <span className="flex-1 truncate font-medium text-white/90">{h.title}</span>
-                    <span className="truncate text-[11px] text-white/45">{h.owner_name}</span>
-                  </button>
-                ))
-              )}
-            </div>
+            <HistoryPanel onPlay={(h) => void resolveAndPlayTrack({
+              bvid: h.bvid, aid: 0, title: h.title, owner_mid: 0, owner_name: h.owner_name,
+              cover_url: "", cover_hash: h.cover_hash, duration_sec: 0, page_count: 1,
+              is_invalid: false, palette: null, updated_at: h.played_at,
+            }, undefined, h.cid)} />
           ) : viewMode === "smart" && rawDisplayedTracks.length === 0 ? (
             <div className="flex flex-1 items-center justify-center text-sm text-white/60">
               暂无符合智能歌单规则的曲目
@@ -1680,6 +1649,19 @@ export function App() {
       )}
 
       {/* Overlays & Modals */}
+      <dialog ref={logoutDialog} aria-labelledby="logout-title" onCancel={(e) => { if (loggingOut) e.preventDefault(); }}
+        className="glass-dock m-auto w-[25rem] rounded-3xl p-6 text-white backdrop:bg-black/45"
+        style={{ background: "var(--surface-modal)" }}>
+        <h2 id="logout-title" className="text-base font-semibold">退出并清除本机账号数据？</h2>
+        <p className="mt-3 text-xs leading-relaxed text-white/70">
+          将清除本机登录凭证、账号资料、远端收藏夹缓存和同步进度。不会更改云端收藏。
+          本地曲库、封面、剪辑、歌词、播放历史和已生成的数据库备份会保留。
+        </p>
+        <div className="mt-5 flex justify-end gap-3 text-xs">
+          <button disabled={loggingOut} onClick={() => logoutDialog.current?.close()} className="rounded-lg px-3 py-2 hover:bg-white/10">取消</button>
+          <button disabled={loggingOut} onClick={() => void handleLogout()} className="rounded-lg bg-rose-500/25 px-3 py-2 text-rose-100">确认退出</button>
+        </div>
+      </dialog>
       <QueueDrawer />
       <NowPlaying />
       <CommandPalette

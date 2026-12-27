@@ -4,7 +4,6 @@ import type {
   FolderTrackItem,
   LocalPlaylist,
   LocalPlaylistTrackView,
-  PlayHistoryEntry,
   SmartPlaylist,
   Track,
 } from "../lib/ipc";
@@ -15,7 +14,6 @@ interface LibraryStoreState {
   folders: FavFolder[];
   playlists: LocalPlaylist[];
   smartPlaylists: SmartPlaylist[];
-  history: PlayHistoryEntry[];
   selectedFolderId: number | null;
   selectedPlaylistId: string | null;
   selectedSmartPlaylistId: string | null;
@@ -33,7 +31,6 @@ interface LibraryStoreState {
   setFolders: (folders: FavFolder[]) => void;
   setPlaylists: (playlists: LocalPlaylist[]) => void;
   setSmartPlaylists: (smartPlaylists: SmartPlaylist[]) => void;
-  setHistory: (history: PlayHistoryEntry[]) => void;
   setSelectedFolderId: (id: number | null) => void;
   setSelectedPlaylistId: (id: string | null) => void;
   setSelectedSmartPlaylistId: (id: string | null) => void;
@@ -53,7 +50,6 @@ export const useLibraryStore = create<LibraryStoreState>((set) => ({
   folders: [],
   playlists: [],
   smartPlaylists: [],
-  history: [],
   selectedFolderId: null,
   selectedPlaylistId: null,
   selectedSmartPlaylistId: null,
@@ -71,7 +67,6 @@ export const useLibraryStore = create<LibraryStoreState>((set) => ({
   setFolders: (folders) => set({ folders }),
   setPlaylists: (playlists) => set({ playlists }),
   setSmartPlaylists: (smartPlaylists) => set({ smartPlaylists }),
-  setHistory: (history) => set({ history }),
   setSelectedFolderId: (selectedFolderId) => set({ selectedFolderId, viewMode: "folder" }),
   setSelectedPlaylistId: (selectedPlaylistId) =>
     set({ selectedPlaylistId, selectedSmartPlaylistId: null, viewMode: "playlist" }),

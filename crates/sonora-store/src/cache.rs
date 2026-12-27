@@ -97,11 +97,11 @@ impl CacheManager {
     }
 
     pub fn clear_covers(&self) -> Result<(), SonoraError> {
-        clear_dir_files(&self.covers_dir)
+        clear_dir_files(&self.covers_dir, &[])
     }
 
-    pub fn clear_audio_files(&self) -> Result<(), SonoraError> {
-        clear_dir_files(&self.audio_dir)
+    pub fn clear_audio_except(&self, protected: &[String]) -> Result<(), SonoraError> {
+        clear_dir_files(&self.audio_dir, protected)
     }
 }
 
@@ -162,7 +162,7 @@ fn evict_dir_lru(dir: &Path, max_bytes: u64) -> Result<u64, SonoraError> {
     Ok(evicted)
 }
 
-fn clear_dir_files(dir: &Path) -> Result<(), SonoraError> {
+fn clear_dir_files(dir: &Path, protected: &[String]) -> Result<(), SonoraError> {
     if !dir.exists() {
         return Ok(());
     }
@@ -170,9 +170,16 @@ fn clear_dir_files(dir: &Path) -> Result<(), SonoraError> {
         .map_err(|e| SonoraError::Cache(format!("failed to read cache dir: {e}")))?;
     let mut failed = 0usize;
     let mut last_err: Option<String> = None;
-    for entry in entries.flatten() {
+    let keep: Vec<_> = protected.iter().map(|key| {
+        let safe: String = key.chars().map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }
+        }).collect();
+        dir.join(format!("{safe}.m4s"))
+    }).collect();
+    for entry in entries {
+        let entry = entry.map_err(|e| SonoraError::Cache(e.to_string()))?;
         let path = entry.path();
-        if path.is_file() {
+        if path.is_file() && !keep.contains(&path) {
             if let Err(e) = std::fs::remove_file(&path) {
                 failed += 1;
                 last_err = Some(e.to_string());
@@ -227,7 +234,16 @@ mod tests {
         assert!(p2.exists());
         assert!(p3.exists());
 
+        let custom = manager.cover_path("c_abcd", CoverSize::Thumb256);
+        let active = manager.audio_dir().join("BV1_A_12.m4s");
+        let idle = manager.audio_dir().join("BV2.m4s");
+        for p in [&custom,&active,&idle] {
+            std::fs::write(p, b"test").unwrap();
+        }
+        manager.clear_audio_except(&["BV1_A:12".into()]).unwrap();
+        assert!(!idle.exists() && active.exists() && p2.exists());
         manager.clear_covers().unwrap();
+        assert!(custom.exists() && active.exists());
         let after = manager.get_stats().unwrap();
         assert_eq!(after.cover_entries, 0);
 

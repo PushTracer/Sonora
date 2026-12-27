@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -273,6 +273,7 @@ fn first_clip_start_ms(track: &PlayableTrack, dur_ms: u64, bypass: bool) -> u64 
 
 #[derive(Clone)]
 pub struct AudioEngine {
+    protected_cache_keys: Arc<Mutex<HashMap<String, usize>>>,
     transport: Arc<tokio::sync::Notify>,
     cmd_tx: mpsc::UnboundedSender<AudioCommand>,
     snapshot: Arc<RwLock<PlaybackSnapshot>>,
@@ -372,6 +373,7 @@ impl AudioEngine {
 
         let transport = Arc::new(tokio::sync::Notify::new());
         let engine = Self {
+            protected_cache_keys: Arc::new(Mutex::new(HashMap::new())),
             transport: transport.clone(),
             cmd_tx,
             snapshot: snapshot.clone(),
@@ -394,7 +396,7 @@ impl AudioEngine {
             audio_cache_dir,
             cache_index,
             cache_limit_bytes: Arc::new(AtomicU64::new(initial_settings.audio_cache_limit_bytes)),
-            protected_cache_keys: Arc::new(Mutex::new(HashSet::new())),
+            protected_cache_keys: engine.protected_cache_keys.clone(),
             output_factory,
             resolver,
             http_client,
@@ -426,6 +428,7 @@ impl AudioEngine {
         let (cmd_tx, _) = mpsc::unbounded_channel();
         let (events_tx, _) = broadcast::channel(16);
         Self {
+            protected_cache_keys: Arc::new(Mutex::new(HashMap::new())),
             transport: Arc::new(tokio::sync::Notify::new()),
             cmd_tx,
             snapshot: Arc::new(RwLock::new(PlaybackSnapshot::default())),
@@ -442,6 +445,12 @@ impl AudioEngine {
             spectrum_subscribed: Arc::new(AtomicBool::new(false)),
             spectrum: Arc::new(Mutex::new([0.0; FFT_BAND_COUNT])),
         }
+    }
+
+    pub fn protected_cache_keys(&self) -> Result<Vec<String>, SonoraError> {
+        self.protected_cache_keys.lock()
+            .map(|keys| keys.keys().cloned().collect())
+            .map_err(|_| SonoraError::Cache("无法确认正在使用的音频缓存".into()))
     }
 
     pub fn list_output_devices(&self) -> Result<Vec<AudioDeviceInfo>, SonoraError> {
@@ -546,7 +555,7 @@ struct WorkerShared {
     audio_cache_dir: PathBuf,
     cache_index: Option<Arc<dyn AudioCacheIndex>>,
     cache_limit_bytes: Arc<AtomicU64>,
-    protected_cache_keys: Arc<Mutex<HashSet<String>>>,
+    protected_cache_keys: Arc<Mutex<HashMap<String, usize>>>,
     output_factory: Arc<dyn AudioOutputFactory>,
     resolver: Arc<dyn StreamResolver>,
     http_client: reqwest::Client,
@@ -646,7 +655,7 @@ struct PrepareContext {
     cache_dir: PathBuf,
     cache_index: Option<Arc<dyn AudioCacheIndex>>,
     cache_limit_bytes: u64,
-    protected_keys: Arc<Mutex<HashSet<String>>>,
+    protected_keys: Arc<Mutex<HashMap<String, usize>>>,
     resolver: Arc<dyn StreamResolver>,
     http_client: reqwest::Client,
     rt: tokio::runtime::Handle,
@@ -3085,6 +3094,7 @@ fn decode_worker_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     fn mk_track(bvid: &str, cid: i64) -> PlayableTrack {
         PlayableTrack {

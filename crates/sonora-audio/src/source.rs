@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::future::Future;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -66,7 +66,7 @@ pub struct ChunkedHttpSourceConfig {
     /// Configured audio cache disk budget in bytes (default 2 GiB).
     pub cache_limit_bytes: u64,
     /// Shared set of currently active/prewarming cache keys protected from LRU eviction.
-    pub protected_keys: Option<Arc<Mutex<HashSet<String>>>>,
+    pub protected_keys: Option<Arc<Mutex<HashMap<String, usize>>>>,
     /// Optional cancellation token to abort initial open/range fetches when a load is superseded.
     pub cancel_token: Option<CancellationToken>,
     /// When true, bypasses & overwrites any previously persisted cache file (e.g. decode-corruption recovery).
@@ -125,6 +125,35 @@ fn sonora_to_io_error(err: SonoraError) -> std::io::Error {
     std::io::Error::new(kind, err)
 }
 
+// A prewarm and the active stream can share one file. Each open attempt
+// owns one reservation, including failures before the source is constructed.
+struct CacheLease {
+    keys: Arc<Mutex<HashMap<String, usize>>>,
+    key: String,
+}
+
+impl CacheLease {
+    fn acquire(keys: Arc<Mutex<HashMap<String, usize>>>, key: String) -> Result<Self, SonoraError> {
+        let mut counts = keys.lock().map_err(|_| SonoraError::Cache("缓存占用状态不可用".into()))?;
+        *counts.entry(key.clone()).or_default() += 1;
+        drop(counts);
+        Ok(Self { keys, key })
+    }
+}
+
+impl Drop for CacheLease {
+    fn drop(&mut self) {
+        if let Ok(mut counts) = self.keys.lock() {
+            if let Some(n) = counts.get_mut(&self.key) {
+                *n -= 1;
+                if *n == 0 {
+                    counts.remove(&self.key);
+                }
+            }
+        }
+    }
+}
+
 /// 64 KiB-aligned sparse HTTP Range `MediaSource` for Symphonia fMP4 (`sidx`/`moof`) streaming.
 /// Supports restart disk-cache reuse with resource validation, strict HTTP 206 verification,
 /// CDN failover, single coalesced 403/410 URL refresh, in-flight chunk deduplication, and LRU.
@@ -137,7 +166,8 @@ pub struct ChunkedHttpSource {
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
     cache_index: Option<Arc<dyn AudioCacheIndex>>,
     cache_limit_bytes: u64,
-    protected_keys: Option<Arc<Mutex<HashSet<String>>>>,
+    protected_keys: Option<Arc<Mutex<HashMap<String, usize>>>>,
+    lease: Option<CacheLease>,
     resource_etag: Option<String>,
     total_len: u64,
     pos: u64,
@@ -208,11 +238,8 @@ impl ChunkedHttpSource {
             .collect();
         let cache_path = config.cache_dir.join(format!("{safe_name}.m4s"));
 
-        if let Some(ref prot) = config.protected_keys {
-            if let Ok(mut set) = prot.lock() {
-                set.insert(config.cache_key.clone());
-            }
-        }
+        let lease = config.protected_keys.clone()
+            .map(|keys| CacheLease::acquire(keys, config.cache_key.clone())).transpose()?;
 
         let urls = Arc::new(Mutex::new(config.urls));
         let refresh_lock = Arc::new(tokio::sync::Mutex::new(()));
@@ -377,6 +404,7 @@ impl ChunkedHttpSource {
             cache_index: config.cache_index,
             cache_limit_bytes: config.cache_limit_bytes,
             protected_keys: config.protected_keys,
+            lease,
             resource_etag,
             total_len,
             pos: 0,
@@ -447,7 +475,7 @@ impl ChunkedHttpSource {
         let mut keys = self
             .protected_keys
             .as_ref()
-            .and_then(|p| p.lock().ok().map(|g| g.iter().cloned().collect::<Vec<_>>()))
+            .and_then(|p| p.lock().ok().map(|g| g.keys().cloned().collect::<Vec<_>>()))
             .unwrap_or_default();
         if !keys.contains(&self.cache_key) {
             keys.push(self.cache_key.clone());
@@ -739,7 +767,7 @@ impl ChunkedHttpSource {
                                     let mut prot = protected_keys
                                         .as_ref()
                                         .and_then(|p| {
-                                            p.lock().ok().map(|g| g.iter().cloned().collect::<Vec<_>>())
+                                            p.lock().ok().map(|g| g.keys().cloned().collect::<Vec<_>>())
                                         })
                                         .unwrap_or_default();
                                     if !prot.contains(&cache_key) {
@@ -778,20 +806,15 @@ impl Drop for ChunkedHttpSource {
         if let Ok(mut f) = self.cache_file.lock() {
             let _ = f.flush();
         }
-        // Remove our key from protected set AFTER flushing index entry so next eviction can reclaim if needed.
         let entry = self.build_cache_entry();
-        if let Some(ref prot) = self.protected_keys {
-            if let Ok(mut set) = prot.lock() {
-                set.remove(&self.cache_key);
-            }
-        }
+        drop(self.lease.take());
         if let Some(ref idx) = self.cache_index {
             let idx = idx.clone();
             let limit = self.cache_limit_bytes;
             let prot_after = self
                 .protected_keys
                 .as_ref()
-                .and_then(|p| p.lock().ok().map(|g| g.iter().cloned().collect::<Vec<_>>()))
+                .and_then(|p| p.lock().ok().map(|g| g.keys().cloned().collect::<Vec<_>>()))
                 .unwrap_or_default();
             // Never wait for SQLite or a cache directory scan on the playback worker.
             if self.transport.is_some() || tokio::runtime::Handle::try_current().is_ok() {
@@ -1398,8 +1421,20 @@ fn update_buffered_frontier(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn overlapping_cache_leases_protect_until_the_last_reader_leaves() {
+        let keys = Arc::new(Mutex::new(HashMap::new()));
+        let playing = CacheLease::acquire(keys.clone(), "same".into()).unwrap();
+        let preparing = CacheLease::acquire(keys.clone(), "same".into()).unwrap();
+        drop(preparing);
+        assert_eq!(keys.lock().unwrap().get("same"), Some(&1));
+        drop(playing);
+        assert!(keys.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn parses_content_range_total_correctly() {
@@ -1579,7 +1614,7 @@ mod tests {
         );
         let cache_dir = std::env::temp_dir().join(unique);
         let index = Arc::new(MemCacheIndex::new());
-        let protected = Arc::new(Mutex::new(HashSet::new()));
+        let protected = Arc::new(Mutex::new(HashMap::new()));
 
         // 5 full chunks + 1234-byte tail chunk = 328,914 bytes
         let payload_v1: Vec<u8> = (0..(CHUNK_SIZE_BYTES * 5 + 1234))
@@ -1613,7 +1648,7 @@ mod tests {
             .unwrap();
 
             // Verify key is protected while open.
-            assert!(protected.lock().unwrap().contains("BV1P06_101_30280"));
+            assert!(protected.lock().unwrap().contains_key("BV1P06_101_30280"));
 
             // Seek to middle chunk (chunk 3) and read 1024 bytes.
             let mid_off = (CHUNK_SIZE_BYTES * 3 + 100) as u64;
@@ -1779,7 +1814,7 @@ mod tests {
                 },
             )
             .unwrap();
-            let prot_list: Vec<String> = protected.lock().unwrap().iter().cloned().collect();
+            let prot_list: Vec<String> = protected.lock().unwrap().keys().cloned().collect();
             let evicted = rt.block_on(index.evict_lru(1024, prot_list)).unwrap();
             assert_eq!(evicted, 1);
             assert!(!old_path.exists());
