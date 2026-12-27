@@ -394,7 +394,7 @@ export function NowPlaying() {
               </div>
 
               <div className="mt-5 flex items-center gap-5">
-                <button
+                <button aria-label="上一首"
                   type="button"
                   onClick={() => void ipcPlayerPrev()}
                   className="rounded-full p-2.5 text-white/75 transition hover:bg-white/10 hover:text-white"
@@ -403,6 +403,7 @@ export function NowPlaying() {
                 </button>
                 <button
                   type="button"
+                  aria-label={isPlaying?"暂停":"播放"}
                   onClick={() => void ipcPlayerTogglePause()}
                   className="flex h-14 w-14 items-center justify-center rounded-full bg-white text-neutral-950 shadow-2xl transition hover:scale-105 active:scale-95"
                 >
@@ -414,7 +415,7 @@ export function NowPlaying() {
                     <Play size={24} strokeWidth={2.2} className="translate-x-[1px]" />
                   )}
                 </button>
-                <button
+                <button aria-label="下一首"
                   type="button"
                   onClick={() => void ipcPlayerNext()}
                   className="rounded-full p-2.5 text-white/75 transition hover:bg-white/10 hover:text-white"

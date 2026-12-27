@@ -231,6 +231,7 @@ pub enum SyncEvent {
     PlaybackChanged { snapshot: PlaybackSnapshot },
     QueueChanged { queue: QueueSnapshot },
     DeviceStatusChanged { status: AudioDeviceStatus },
+    PaletteChanged {bvid:String, cid:i64, palette:Option<crate::ColorPalette>},
     ThemeChanged { theme: crate::ThemeManifest },
     UpdateChanged { status: crate::UpdateStatusSnapshot },
     CookieRefreshNeeded,
@@ -265,6 +266,10 @@ fn default_loudness_target_lufs() -> f32 {
     -14.0
 }
 
+fn default_lyric_sources() -> Vec<String> {
+    ["bili_cc","lrclib","netease"].map(String::from).to_vec()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub quality_pref: AudioQualityPref,
@@ -289,6 +294,10 @@ pub struct AppSettings {
     pub output_device_name: Option<String>,
     #[serde(default)]
     pub sync_remote_favorite_on_heart: bool,
+    #[serde(default = "default_lyric_sources")]
+    pub lyric_sources: Vec<String>,
+    #[serde(default)]
+    pub lyric_locks: std::collections::BTreeMap<String,String>,
 }
 
 impl Default for AppSettings {
@@ -309,6 +318,8 @@ impl Default for AppSettings {
             skip_on_error: false,
             output_device_name: None,
             sync_remote_favorite_on_heart: false,
+            lyric_sources: default_lyric_sources(),
+            lyric_locks: Default::default(),
         }
     }
 }

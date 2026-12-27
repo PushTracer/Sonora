@@ -26,6 +26,10 @@ const MONITOR: &[&str] = &[
 fn allowed(label: &str, command: &str) -> bool {
     match label {
         "main" => true,
+        "mini" | "lyrics" => matches!(command,
+            "player_get_snapshot" | "subscribe_sync_events" | "unsubscribe_stream" | "configure_floating")
+            || (label == "lyrics" && matches!(command, "current_desktop_lyrics" | "subscribe_playback_tick" | "stream_ack"))
+            || (label == "mini" && matches!(command, "player_next" | "player_prev" | "player_toggle_pause" | "window_show_main")),
         "tray-menu" => TRAY.contains(&command),
         "perf-monitor" => MONITOR.contains(&command),
         _ => false,
@@ -115,7 +119,7 @@ mod tests {
             "theme_install_from_url",
         ] {
             assert!(allowed("main", cmd));
-            for label in ["tray-menu", "perf-monitor", "unknown"] {
+            for label in ["tray-menu", "perf-monitor", "mini", "lyrics", "unknown"] {
                 assert!(!allowed(label, cmd));
             }
         }

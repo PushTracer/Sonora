@@ -1,3 +1,4 @@
+import { Dialog } from "./Dialog";
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Loader2, Plus, Save, Sparkles, Trash2, X } from "lucide-react";
@@ -191,7 +192,7 @@ export function SmartPlaylistModal({
   return (
     <AnimatePresence>
       {open && (
-        <motion.div
+        <Dialog label="智能歌单"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -214,7 +215,7 @@ export function SmartPlaylistModal({
                   {editing ? "编辑智能歌单" : "新建智能歌单"}
                 </h3>
               </div>
-              <button
+              <button aria-label="关闭"
                 type="button"
                 onClick={onClose}
                 className="rounded-full p-1 text-white/55 hover:bg-white/10 hover:text-white"
@@ -488,7 +489,7 @@ export function SmartPlaylistModal({
               </button>
             </div>
           </motion.form>
-        </motion.div>
+        </Dialog>
       )}
     </AnimatePresence>
   );

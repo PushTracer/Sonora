@@ -180,40 +180,40 @@ html[data-theme="light"] .badge-hq {
 }
 
 /* Text colors outside the dark NowPlaying stage and accent solid buttons */
-html[data-theme="light"] :not(.sonora-stage-dark) :is(.text-white, .text-white\/95, .text-white\/94, .text-white\/92, .text-white\/90, .text-white\/88, .text-white\/82, .text-white\/80, .text-white\/78, .text-white\/75, .text-white\/72, .text-white\/70):not(.sonora-on-accent):not(.sonora-on-accent *) {
+html[data-theme="light"] :not(.sonora-stage-dark,.sonora-stage-dark *):is(.text-white, .text-white\/95, .text-white\/94, .text-white\/92, .text-white\/90, .text-white\/88, .text-white\/82, .text-white\/80, .text-white\/78, .text-white\/75, .text-white\/72, .text-white\/70):not(.sonora-on-accent):not(.sonora-on-accent *) {
   color: var(--text-primary);
 }
 
-html[data-theme="light"] :not(.sonora-stage-dark) :is(.text-white\/68, .text-white\/65, .text-white\/64, .text-white\/60, .text-white\/55, .text-white\/50, .text-white\/48):not(.sonora-on-accent):not(.sonora-on-accent *) {
+html[data-theme="light"] :not(.sonora-stage-dark,.sonora-stage-dark *):is(.text-white\/68, .text-white\/65, .text-white\/64, .text-white\/60, .text-white\/55, .text-white\/50, .text-white\/48):not(.sonora-on-accent):not(.sonora-on-accent *) {
   color: var(--text-secondary);
 }
 
-html[data-theme="light"] :not(.sonora-stage-dark) :is(.text-white\/45, .text-white\/42, .text-white\/40, .text-white\/35, .text-white\/30):not(.sonora-on-accent):not(.sonora-on-accent *) {
+html[data-theme="light"] :not(.sonora-stage-dark,.sonora-stage-dark *):is(.text-white\/45, .text-white\/42, .text-white\/40, .text-white\/35, .text-white\/30):not(.sonora-on-accent):not(.sonora-on-accent *) {
   color: var(--text-muted);
 }
 
-html[data-theme="light"] :not(.sonora-stage-dark) :is(.text-indigo-100, .text-indigo-200, .text-indigo-300, .text-sky-100, .text-sky-200, .text-sky-300, .text-emerald-100, .text-emerald-200, .text-emerald-300, .text-rose-100, .text-rose-200, .text-amber-200):not(.sonora-on-accent):not(.sonora-on-accent *) {
+html[data-theme="light"] :not(.sonora-stage-dark,.sonora-stage-dark *):is(.text-indigo-100, .text-indigo-200, .text-indigo-300, .text-sky-100, .text-sky-200, .text-sky-300, .text-emerald-100, .text-emerald-200, .text-emerald-300, .text-rose-100, .text-rose-200, .text-amber-200):not(.sonora-on-accent):not(.sonora-on-accent *) {
   color: color-mix(in srgb, var(--accent) 76%, #0f172a);
 }
 
-html[data-theme="light"] :not(.sonora-stage-dark) :is(.placeholder-white\/35, .placeholder-white\/40, .placeholder-white\/45)::placeholder {
+html[data-theme="light"] :not(.sonora-stage-dark,.sonora-stage-dark *):is(.placeholder-white\/35, .placeholder-white\/40, .placeholder-white\/45)::placeholder {
   color: var(--text-muted);
 }
 
 /* Surfaces & glass cards in light mode */
-html[data-theme="light"] :not(.sonora-stage-dark) :is(.bg-white\/\[0\.025\], .bg-white\/\[0\.03\], .bg-white\/\[0\.04\], .bg-white\/\[0\.05\], .bg-white\/\[0\.055\], .bg-white\/\[0\.06\], .bg-white\/\[0\.07\], .bg-white\/\[0\.08\], .bg-white\/\[0\.09\]) {
+html[data-theme="light"] :not(.sonora-stage-dark,.sonora-stage-dark *):is(.bg-white\/\[0\.025\], .bg-white\/\[0\.03\], .bg-white\/\[0\.04\], .bg-white\/\[0\.05\], .bg-white\/\[0\.055\], .bg-white\/\[0\.06\], .bg-white\/\[0\.07\], .bg-white\/\[0\.08\], .bg-white\/\[0\.09\]) {
   background-color: var(--surface-card);
 }
 
-html[data-theme="light"] :not(.sonora-stage-dark) :is(.bg-white\/10, .bg-white\/12, .bg-white\/14, .bg-white\/15) {
+html[data-theme="light"] :not(.sonora-stage-dark,.sonora-stage-dark *):is(.bg-white\/10, .bg-white\/12, .bg-white\/14, .bg-white\/15) {
   background-color: var(--surface-card-hover);
 }
 
-html[data-theme="light"] :not(.sonora-stage-dark) :is(.hover\:bg-white\/\[0\.07\]:hover, .hover\:bg-white\/\[0\.08\]:hover, .hover\:bg-white\/10:hover, .hover\:bg-white\/14:hover, .hover\:bg-white\/15:hover, .hover\:bg-white\/20:hover) {
+html[data-theme="light"] :not(.sonora-stage-dark,.sonora-stage-dark *):is(.hover\:bg-white\/\[0\.07\]:hover, .hover\:bg-white\/\[0\.08\]:hover, .hover\:bg-white\/10:hover, .hover\:bg-white\/14:hover, .hover\:bg-white\/15:hover, .hover\:bg-white\/20:hover) {
   background-color: rgba(15, 23, 42, 0.09);
 }
 
-html[data-theme="light"] :not(.sonora-stage-dark) :is(.border-white\/\[0\.06\], .border-white\/\[0\.07\], .border-white\/\[0\.08\], .border-white\/10, .border-white\/12, .border-white\/14, .border-white\/15, .border-white\/20) {
+html[data-theme="light"] :not(.sonora-stage-dark,.sonora-stage-dark *):is(.border-white\/\[0\.06\], .border-white\/\[0\.07\], .border-white\/\[0\.08\], .border-white\/10, .border-white\/12, .border-white\/14, .border-white\/15, .border-white\/20) {
   border-color: var(--rim-inner);
 }
 
@@ -235,4 +235,31 @@ html[data-theme="light"] :not(.sonora-stage-dark) .bg-black\/55 {
 /* Keep light-mode contrast inside NowPlaying stage strictly dark & luminous */
 .sonora-stage-dark {
   color: rgba(255, 255, 255, 0.94);
+}
+
+:where(button, a, input, select, summary, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent-secondary);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 3px #0f172a;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}
+@media (forced-colors: active) {
+  :focus-visible { outline: 2px solid Highlight !important; }
+  button, input, select, textarea { border: 1px solid ButtonText; }
+}
+html:not([data-theme="light"]) :is([class*="text-white/3"],[class*="text-white/4"],[class*="text-white/5"]){
+  color: #cbd5e1;
+}
+html[data-theme="light"] :not(.sonora-stage-dark,.sonora-stage-dark *):is([class*="text-white/3"],[class*="text-white/4"],[class*="text-white/5"]){
+  color:#334155;
+}
+.sonora-stage-dark :is([class*="text-white/3"],[class*="text-white/4"],[class*="text-white/5"]) {
+  color:#cbd5e1;
 }

@@ -1,3 +1,7 @@
+import { ThemeSchedule } from "./ThemeSchedule";
+import { readRules,saveRules,type Rules } from "../lib/themeRules";
+import {ipcThemeRollback} from "../lib/ipc";
+import { Dialog } from "./Dialog";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -65,6 +69,12 @@ export function ThemeStudioModal({ onNotice, onError }: ThemeStudioModalProps) {
   const setActiveTheme = useThemeStore((s) => s.setActiveTheme);
   const refreshThemes = useThemeStore((s) => s.refreshThemes);
 
+  const [rules,updateRules]=useState(readRules);
+  const [full,setFull]=useState(false);
+  const changeRules=(r:Rules)=>{
+    const next={...r,defaultId:r.defaultId||activeTheme.id,night:r.night||activeTheme.id};
+    updateRules(next);saveRules(next);
+  };
   const [tab, setTab] = useState<StudioTab>("installed");
   const [draft, setDraft] = useState<ThemeManifest>(activeTheme);
   const [previewingDraft, setPreviewingDraft] = useState(false);
@@ -102,6 +112,7 @@ export function ThemeStudioModal({ onNotice, onError }: ThemeStudioModalProps) {
   }, [open, tab, previewingDraft, draft]);
 
   const handleClose = () => {
+    if(full){setFull(false);applyThemeToDocument(activeTheme,false);setPreviewingDraft(false);return;}
     // Restore active saved theme if user was live-previewing unsaved edits.
     applyThemeToDocument(activeTheme, false);
     setPreviewingDraft(false);
@@ -141,6 +152,7 @@ export function ThemeStudioModal({ onNotice, onError }: ThemeStudioModalProps) {
     try {
       const applied = await ipcThemeApply(id);
       setActiveTheme(applied);
+      changeRules({...rules,defaultId:applied.id});
       setPreviewingDraft(false);
       onNotice(`已切换主题：${applied.name}`);
     } catch (err) {
@@ -185,7 +197,7 @@ export function ThemeStudioModal({ onNotice, onError }: ThemeStudioModalProps) {
     }
   };
 
-  const handleSaveDraft = async () => {
+  const handleSaveDraft = async (copy=false) => {
     try {
       const finalManifest: ThemeManifest = {
         ...draft,
@@ -197,8 +209,14 @@ export function ThemeStudioModal({ onNotice, onError }: ThemeStudioModalProps) {
         ],
         is_builtin: false,
       };
+      if(copy){
+        finalManifest.id="custom-"+Date.now();
+        finalManifest.name=draft.name+" 副本";
+        finalManifest.source_url=null;
+      }
       const saved = await ipcThemeSaveCustom(finalManifest, true);
       setActiveTheme(saved);
+      changeRules({...rules,defaultId:saved.id});
       setPreviewingDraft(false);
       await refreshThemes();
       setTab("installed");
@@ -281,11 +299,12 @@ export function ThemeStudioModal({ onNotice, onError }: ThemeStudioModalProps) {
   const handleInstallCatalogItem = async (item: RemoteThemeCatalogItem) => {
     setInstallingUrl(item.download_url);
     try {
-      const installed = await ipcThemeInstallFromUrl(item.download_url, true);
+      const installed = await ipcThemeInstallFromUrl(item.download_url,item.source_id, true);
       setActiveTheme(installed);
+      changeRules({...rules,defaultId:installed.id});
       await refreshThemes();
       setCatalog((prev) =>
-        prev.map((c) => (c.id === item.id ? { ...c, installed: true } : c)),
+        prev.map((c) => (c.source_id === item.source_id && c.id === item.id ? { ...c, installed: true } : c)),
       );
       onNotice(`已安装并应用社区主题「${installed.name}」`);
     } catch (err) {
@@ -326,13 +345,14 @@ export function ThemeStudioModal({ onNotice, onError }: ThemeStudioModalProps) {
   return (
     <AnimatePresence>
       {open && (
-        <motion.div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-md"
+        <Dialog label="主题工作室"
+          className={full ? "fixed inset-0 z-50 flex items-end justify-center p-8" : "fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-md"}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onClick={handleClose}
         >
+          {full && <button className="rounded-full bg-slate-950 px-5 py-2 text-white shadow ring-1 ring-white/40">退出全窗口预览 · Esc</button>}
           <motion.div
             initial={{ opacity: 0, scale: 0.95, y: 14 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -340,7 +360,7 @@ export function ThemeStudioModal({ onNotice, onError }: ThemeStudioModalProps) {
             transition={SPRING_FLUID}
             onClick={(e) => e.stopPropagation()}
             className="glass-dock flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl"
-            style={{ background: "var(--surface-modal)" }}
+            style={{ display: full?"none":undefined, background: "var(--surface-modal)" }}
           >
             {/* Header */}
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-white/10 px-6 py-4">
@@ -418,9 +438,10 @@ export function ThemeStudioModal({ onNotice, onError }: ThemeStudioModalProps) {
 
             {/* Body */}
             <div className="min-h-0 flex-1 overflow-y-auto p-6">
+              {tab==="installed" && <ThemeSchedule themes={installedThemes} rules={rules} change={changeRules}/>}
               {tab === "installed" && (
                 <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-                  {installedThemes.map((theme) => {
+                  {[...installedThemes].sort((a,b)=>Number(rules.favorites.includes(b.id))-Number(rules.favorites.includes(a.id))).map((theme) => {
                     const isActive = theme.id === activeTheme.id;
                     return (
                       <div
@@ -503,6 +524,14 @@ export function ThemeStudioModal({ onNotice, onError }: ThemeStudioModalProps) {
                           </p>
                         </div>
 
+                        <div className="mt-2 flex flex-wrap gap-3 text-xs">
+                          <button aria-pressed={rules.favorites.includes(theme.id)} onClick={()=>changeRules({...rules,favorites:rules.favorites.includes(theme.id)?rules.favorites.filter(id=>id!==theme.id):[...rules.favorites,theme.id]})}>
+                            {rules.favorites.includes(theme.id)?"★ 已收藏":"☆ 收藏"}</button>
+                          <button onClick={()=>{applyThemeToDocument(theme,false);setFull(true);}}>全窗口预览</button>
+                          {theme.source_url && <button onClick={()=>void ipcThemeRollback(theme.id).then(async()=>{
+                            await refreshThemes();onNotice("已回滚主题");
+                          }).catch(onError)}>回滚</button>}
+                        </div>
                         <div className="mt-3 flex items-center gap-1.5">
                           <button
                             type="button"
@@ -867,6 +896,8 @@ export function ThemeStudioModal({ onNotice, onError }: ThemeStudioModalProps) {
                       重置为默认曜石
                     </button>
                     <div className="flex items-center gap-2">
+                      <button type="button" className="rounded-lg bg-white/10 px-3 py-1 text-xs" onClick={()=>{applyThemeToDocument(draft,false);setFull(true);}}>全窗口预览</button>
+                      <button type="button" className="rounded-lg bg-white/10 px-3 py-1 text-xs" onClick={()=>void handleSaveDraft(true)}>另存为副本</button>
                       <button
                         type="button"
                         onClick={handleExportDraft}
@@ -1005,6 +1036,9 @@ export function ThemeStudioModal({ onNotice, onError }: ThemeStudioModalProps) {
                     ) : (
                       filteredCatalog.map((item) => {
                         const busy = installingUrl === item.download_url;
+                        const installed=installedThemes.find(t=>t.id===item.id);
+                        const conflict=!!installed && installed.source_url!==item.download_url;
+                        const current=!!installed && installed.version.localeCompare(item.version, "en",{numeric:true})>=0;
                         return (
                           <div
                             key={`${item.source_id}:${item.id}`}
@@ -1061,14 +1095,14 @@ export function ThemeStudioModal({ onNotice, onError }: ThemeStudioModalProps) {
                             </div>
                             <button
                               type="button"
-                              disabled={busy}
+                              disabled={!!installingUrl || conflict || current}
                               onClick={() => void handleInstallCatalogItem(item)}
                               className="sonora-accent-bg sonora-on-accent mt-3 w-full rounded-lg py-1.5 text-[11px] font-medium text-white transition hover:brightness-110 disabled:opacity-50"
                             >
                               {busy
                                 ? "正在安装…"
-                                : item.installed
-                                  ? "更新并应用"
+                                : conflict ? "同名主题来源冲突" : current ? "已是最新版" : installed
+                                  ? "升级并应用"
                                   : "安装并应用"}
                             </button>
                           </div>
@@ -1160,7 +1194,7 @@ export function ThemeStudioModal({ onNotice, onError }: ThemeStudioModalProps) {
               )}
             </div>
           </motion.div>
-        </motion.div>
+        </Dialog>
       )}
     </AnimatePresence>
   );

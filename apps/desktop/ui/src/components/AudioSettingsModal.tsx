@@ -1,3 +1,5 @@
+import { Dialog } from "./Dialog";
+import { DesktopSettings } from "./DesktopSettings";
 import { useCallback, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -262,7 +264,7 @@ export function AudioSettingsModal() {
   return (
     <AnimatePresence>
       {open && settings && (
-        <motion.div
+        <Dialog label="播放设置"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-md"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -283,7 +285,7 @@ export function AudioSettingsModal() {
                 <h2 className="text-lg font-semibold text-white">音效、音质与缓存控制台</h2>
                 <p className="text-xs text-white/45">10 段 biquad 参量 EQ · EBU R128 响度归一化 · 等功率交叉淡入</p>
               </div>
-              <button
+              <button aria-label="关闭"
                 type="button"
                 onClick={() => setOpen(false)}
                 className="rounded-full p-1.5 text-white/55 hover:bg-white/10 hover:text-white"
@@ -292,6 +294,7 @@ export function AudioSettingsModal() {
               </button>
             </div>
 
+            <DesktopSettings />
             <BackupPanel />
 
             {/* Theme Studio quick link */}
@@ -517,7 +520,7 @@ export function AudioSettingsModal() {
                   onChange={(e) => {
                     const next = { ...settings, close_to_tray: e.target.checked };
                     setSettings(next);
-                    void ipcSettingsUpdate(next);
+                    void ipcSettingsGetAll().then(latest=>ipcSettingsUpdate({...next,lyric_sources:latest?.lyric_sources,lyric_locks:latest?.lyric_locks}));
                   }}
                   className="accent-indigo-400"
                 />
@@ -801,7 +804,7 @@ export function AudioSettingsModal() {
               </section>
             )}
           </motion.div>
-        </motion.div>
+        </Dialog>
       )}
     </AnimatePresence>
   );

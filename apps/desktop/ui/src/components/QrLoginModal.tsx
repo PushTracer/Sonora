@@ -1,3 +1,4 @@
+import { Dialog } from "./Dialog";
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { AlertCircle, CheckCircle2, RefreshCw, Smartphone, X } from "lucide-react";
@@ -143,7 +144,7 @@ export function QrLoginModal({ onSuccess }: QrLoginModalProps) {
   return (
     <AnimatePresence>
       {open && (
-        <motion.div
+        <Dialog label="扫码登录"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-md"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -251,7 +252,7 @@ export function QrLoginModal({ onSuccess }: QrLoginModalProps) {
               </button>
             </div>
           </motion.div>
-        </motion.div>
+        </Dialog>
       )}
     </AnimatePresence>
   );

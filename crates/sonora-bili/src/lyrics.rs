@@ -307,6 +307,7 @@ impl BiliClient {
             .into_iter()
             .take(8)
             .map(|i| LyricsCandidate {
+                confidence: 0,
                 id: format!("lrclib:{}", i.id),
                 source: "lrclib".into(),
                 title: i.track_name,
@@ -397,6 +398,7 @@ impl BiliClient {
                 .collect::<Vec<_>>()
                 .join(", ");
             candidates.push(LyricsCandidate {
+                confidence: 0,
                 id: format!("netease:{}", song.id),
                 source: "netease".into(),
                 title: song.name,

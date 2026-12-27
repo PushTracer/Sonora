@@ -29,7 +29,7 @@ export function TrackMenu({ x, y, actions, close }: {
     };
   }, []);
   return createPortal(<div role="menu" aria-label="曲目操作" ref={menu}
-    className="glass-dock fixed z-[160] flex w-44 flex-col rounded-xl border border-white/15 bg-slate-950/95 p-1.5 text-xs text-white shadow-2xl"
+    className="sonora-stage-dark glass-dock fixed z-[160] flex w-44 flex-col rounded-xl border border-white/15 bg-slate-950/95 p-1.5 text-xs text-white shadow-2xl"
     style={{left: Math.max(4,Math.min(x,innerWidth-184)), top: Math.max(4,Math.min(y,innerHeight-actions.length*34-20))}}
     onKeyDown={e => {
       e.stopPropagation();

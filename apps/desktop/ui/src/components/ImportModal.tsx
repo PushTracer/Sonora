@@ -1,3 +1,4 @@
+import { Dialog } from "./Dialog";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { AnimatePresence, motion } from "motion/react";
@@ -480,7 +481,7 @@ export function ImportModal({
   return (
     <AnimatePresence>
       {open && (
-        <motion.div
+        <Dialog label="导入曲目"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -1057,7 +1058,7 @@ export function ImportModal({
               </button>
             </div>
           </motion.div>
-        </motion.div>
+        </Dialog>
       )}
     </AnimatePresence>
   );

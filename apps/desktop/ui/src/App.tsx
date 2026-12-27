@@ -1,3 +1,7 @@
+import { useThemeRules } from "./lib/themeRules";
+import { MotionConfig } from "motion/react";
+import { Dialog } from "./components/Dialog";
+import { restoreDesktop } from "./lib/desktop";
 import { draggedTracks, selectRows } from "./lib/selection";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -294,8 +298,10 @@ export function App() {
     }).catch(showError);
   };
 
+  useThemeRules();
   useTelemetry(windowHidden, nowPlayingOpen);
   useEffect(() => {
+    restoreDesktop();
     const cached = hydrateCachedTheme();
     setActiveTheme(cached);
     void refreshThemes();
@@ -318,6 +324,9 @@ export function App() {
         if (!evt.status.available && evt.status.error_message) {
           showToast(evt.status.error_message);
         }
+      } else if (evt.kind === "palette_changed") {
+        const current=usePlayerStore.getState().currentTrack;
+        if(current?.bvid===evt.bvid && current.cid===evt.cid)setPalette(evt.palette);
       } else if (evt.kind === "theme_changed") {
         setActiveTheme(evt.theme);
       } else if (evt.kind === "update_changed") {
@@ -1002,6 +1011,7 @@ export function App() {
   const win = isTauriEnv() ? getCurrentWindow() : null;
 
   return (
+    <MotionConfig reducedMotion="user">
     <div className="glass-shell flex h-screen w-screen flex-col">
       {/* Optional theme wallpaper / artistic gradient backdrop */}
       {activeTheme.wallpaper.kind !== "none" && activeTheme.wallpaper.value && (
@@ -1579,7 +1589,7 @@ export function App() {
 
       {/* Library picker popover modal */}
       {pickerEntries && (
-        <div
+        <Dialog label="加入曲库"
           className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 backdrop-blur-sm"
           onClick={() => setPickerEntries(null)}
         >
@@ -1592,7 +1602,7 @@ export function App() {
               <div className="text-sm font-semibold text-white">
                 将 {pickerEntries.length} 首加入曲库
               </div>
-              <button
+              <button aria-label="关闭"
                 type="button"
                 onClick={() => setPickerEntries(null)}
                 className="rounded-full p-1 text-white/50 hover:bg-white/10 hover:text-white"
@@ -1637,7 +1647,7 @@ export function App() {
               </button>
             </form>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {/* Overlays & Modals */}
@@ -1719,6 +1729,7 @@ export function App() {
         }}
       />
     </div>
+    </MotionConfig>
   );
 }
 

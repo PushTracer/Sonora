@@ -1,3 +1,4 @@
+import { Feedback } from "./Dialog";
 import { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, Play, RefreshCw, Search } from "lucide-react";
 import { ipcHistoryPage, ipcHistoryDelete, type HistoryPage, type PlayHistoryEntry } from "../lib/ipc";
@@ -66,8 +67,8 @@ export function HistoryPanel({ onPlay }: { onPlay: (entry: PlayHistoryEntry) => 
         <button type="button" aria-label="刷新最近播放" className={action} disabled={locked}
           onClick={() => refresh(query.search)}><RefreshCw size={14} /></button>
       </form>
-      {error && <p role="alert" className="text-rose-200">{error}</p>}
-      {!data && !error && <p role="status">正在读取播放历史…</p>}
+      {error && <Feedback kind="error" retry={() => refresh(query.search)}>{error}</Feedback>}
+      {!data && !error && <Feedback kind="loading">正在读取播放历史…</Feedback>}
       {data && <>
         <div className="flex flex-wrap items-center gap-1">
           <span role="status" className="mr-auto tabular-nums text-white/55">
@@ -88,7 +89,7 @@ export function HistoryPanel({ onPlay }: { onPlay: (entry: PlayHistoryEntry) => 
           <button disabled={busy} className={action + " bg-rose-500/30"} onClick={() => void remove()}>确认删除</button>
         </div>}
         <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1">
-          {!data.total && <p className="py-10 text-center text-white/50">{query.search ? "没有匹配的记录" : "暂无播放历史"}</p>}
+          {!data.total && <Feedback kind="empty">{query.search ? "没有匹配的记录" : "暂无播放历史"}</Feedback>}
           {data.entries.map((h) => (
             <div key={h.id} className="glass-card flex items-center gap-3 rounded-xl px-3.5">
               <input type="checkbox" aria-label={"选择 " + h.title} className="accent-indigo-400" disabled={locked}

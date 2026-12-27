@@ -534,6 +534,12 @@ pub fn run() {
                 }
             };
 
+            if !media_controls.lock().is_ok_and(|m|m.is_active()) {
+                if let Ok(mut manager) = app.state::<AppState>()._hotkeys.lock() {
+                    if let Some(keys) = manager.as_mut() { keys.enable_media_fallback(); }
+                }
+            }
+
             // Forward AudioEngine events to UI SyncEvent channel, SQLite play_history, and OS SMTC.
             let mut engine_rx = audio.subscribe_events();
             let sync_tx_ev = sync_tx.clone();
@@ -611,6 +617,7 @@ pub fn run() {
                             let audio_bg = audio_ev.clone();
                             let perf_bg = perf_ev.clone();
                             let seq_guard = active_track_seq.clone();
+                            let palette_tx=sync_tx_ev.clone();
                             tauri::async_runtime::spawn(async move {
                                 let _ = db_bg
                                     .add_play_history(
@@ -622,6 +629,11 @@ pub fn run() {
                                         now_secs(),
                                     )
                                     .await;
+                                if let Ok(Some(cached))=db_bg.get_track_by_bvid(&track.bvid).await{
+                                    if seq_guard.load(Ordering::Acquire)==my_seq{
+                                        let _=palette_tx.send(SyncEvent::PaletteChanged{bvid:track.bvid.clone(),cid:track.cid,palette:cached.palette});
+                                    }
+                                }
                                 let mut cover_uri: Option<String> = None;
                                 if !track.cover_url.is_empty() {
                                     if seq_guard.load(std::sync::atomic::Ordering::Acquire) != my_seq {
@@ -632,6 +644,9 @@ pub fn run() {
                                         .await
                                     {
                                         if let Some(p) = palette {
+                                            if seq_guard.load(Ordering::Acquire)==my_seq{
+                                                let _=palette_tx.send(SyncEvent::PaletteChanged{bvid:track.bvid.clone(),cid:track.cid,palette:Some(p.clone())});
+                                            }
                                             let _ = db_bg.update_track_palette(&track.bvid, &hash, &p).await;
                                         }
                                         let p = cache_bg.cover_path(&hash, CoverSize::Thumb256);
@@ -833,6 +848,9 @@ pub fn run() {
         .on_window_event({
             let main_minimized = Arc::new(AtomicBool::new(false));
             move |window, event| match event {
+                WindowEvent::Destroyed if matches!(window.label(), "mini" | "lyrics") => {
+                    window.state::<channels::Subscriptions>().close_window(window.label());
+                }
                 WindowEvent::Focused(false) if window.label() == "tray-menu" => {
                     let _ = window.hide();
                 }
@@ -943,6 +961,9 @@ pub fn run() {
             commands::player_prev,
             commands::player_retry,
             commands::player_set_skip_on_error,
+            commands::floating::configure_hotkeys,
+            commands::floating::configure_floating,
+            commands::floating::current_desktop_lyrics,
             commands::player_seek,
             commands::player_practice_loop,
             commands::player_sleep_timer,
@@ -973,6 +994,7 @@ pub fn run() {
             commands::resolve_bili_input,
             commands::resolve_bili_video,
             commands::video_get_parts,
+            commands::lyrics::lyrics_preferences,
             commands::lyrics_get,
             commands::lyrics_preview_refresh,
             commands::lyrics_search_candidates,
@@ -1006,6 +1028,7 @@ pub fn run() {
             commands::theme_source_remove,
             commands::theme_catalog_fetch,
             commands::theme_install_from_url,
+            commands::theme_rollback,
             commands::update_get_status,
             commands::update_set_enabled,
             commands::update_check_now,

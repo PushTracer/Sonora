@@ -24,6 +24,8 @@ pub struct MediaControlsBridge {
 unsafe impl Send for MediaControlsBridge {}
 
 impl MediaControlsBridge {
+    pub fn is_active(&self) -> bool { self.controls.is_some() }
+
     pub fn disabled() -> Self {
         Self { controls: None }
     }

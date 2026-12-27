@@ -61,7 +61,7 @@ export function PracticeControls({ clock, clipped, toggle }: {
       className={button + (a !== null || until ? " text-indigo-300" : " text-white/65")} onClick={() => setOpen(!open)}>
       <Timer size={15}/>
     </button>
-    {open && <section className="glass-dock absolute bottom-11 left-1/2 z-40 w-64 -translate-x-1/2 rounded-2xl bg-slate-950/95 p-3 text-xs text-white shadow-xl">
+    {open && <section className="sonora-stage-dark glass-dock absolute bottom-11 left-1/2 z-40 w-64 -translate-x-1/2 rounded-2xl bg-slate-950/95 p-3 text-xs text-white shadow-xl">
       <div className="flex justify-between">
         {[-10,10].map(delta => <button key={delta} className={button} disabled={!track}
           onClick={() => void ipcPlayerSeek(clock.skip(latestTick.positionMs, delta*1000))}>

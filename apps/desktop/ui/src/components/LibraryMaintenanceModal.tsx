@@ -1,3 +1,4 @@
+import { Dialog } from "./Dialog";
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -400,7 +401,7 @@ export function LibraryMaintenanceModal({
   return (
     <AnimatePresence>
       {open && (
-        <motion.div
+        <Dialog label="曲库维护"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -525,7 +526,7 @@ export function LibraryMaintenanceModal({
                             {replaceTarget.cid > 0 ? ` · cid:${replaceTarget.cid}` : ""})
                           </span>
                         </div>
-                        <button
+                        <button aria-label="取消替换"
                           type="button"
                           onClick={() => {
                             setReplaceTarget(null);
@@ -1173,7 +1174,7 @@ export function LibraryMaintenanceModal({
               )}
             </div>
           </motion.div>
-        </motion.div>
+        </Dialog>
       )}
     </AnimatePresence>
   );

@@ -193,6 +193,8 @@ pub struct LyricLine {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LyricsCandidate {
+    #[serde(default)]
+    pub confidence: u8,
     pub id: String,
     pub source: String,
     pub title: String,

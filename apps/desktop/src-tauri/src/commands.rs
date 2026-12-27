@@ -1,3 +1,5 @@
+pub mod lyrics;
+pub mod floating;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -1420,6 +1422,7 @@ pub async fn video_get_parts(
 
 #[tauri::command]
 pub async fn lyrics_get(
+    window:tauri::WebviewWindow,
     state: State<'_, AppState>,
     bvid: String,
     cid: i64,
@@ -1441,62 +1444,16 @@ pub async fn lyrics_get(
     }
 
     let now = now_secs();
-    // 1. Bilibili native CC subtitle track (highest priority).
-    if let Ok(Some(lrc)) = state.bili.fetch_bili_cc_subtitle(&bvid, cid).await {
-        let entry = LyricsEntry {
-            track_key,
-            source: "bili_cc".into(),
-            format: "lrc".into(),
-            content: lrc,
-            offset_ms: 0,
-            updated_at: now,
-        };
-        return state.db.upsert_online_lyrics_safe(&entry).await;
-    }
-
-    let (clean_title, clean_artist) = clean_music_title(&title, &owner_name);
-
-    // 2. LRCLIB synced lyrics
-    if let Ok(candidates) = state.bili.search_lrclib(&clean_title, &clean_artist).await {
-        if let Some(best) = candidates
-            .iter()
-            .find(|c| c.synced_lyrics.is_some())
-            .or_else(|| candidates.first())
-        {
-            if let Some(content) = best.synced_lyrics.as_ref().or(best.plain_lyrics.as_ref()) {
-                let format = if best.synced_lyrics.is_some() {
-                    "lrc"
-                } else {
-                    "plain"
-                };
-                let entry = LyricsEntry {
-                    track_key,
-                    source: "lrclib".into(),
-                    format: format.into(),
-                    content: content.clone(),
-                    offset_ms: 0,
-                    updated_at: now,
-                };
-                return state.db.upsert_online_lyrics_safe(&entry).await;
-            }
-        }
-    }
-
-    // 3. Netease public lyrics fallback
-    let query = format!("{clean_artist} {clean_title}");
-    if let Ok(candidates) = state.bili.search_netease_lyrics(&query).await {
-        if let Some(best) = candidates.into_iter().next() {
-            if let Some(content) = best.synced_lyrics.or(best.plain_lyrics) {
-                let entry = LyricsEntry {
-                    track_key,
-                    source: "netease".into(),
-                    format: "lrc".into(),
-                    content,
-                    offset_ms: 0,
-                    updated_at: now,
-                };
-                return state.db.upsert_online_lyrics_safe(&entry).await;
-            }
+    let (title, artist) = clean_music_title(&title,&owner_name);
+    let duration = state.audio.snapshot().await.current_track
+        .filter(|t| t.bvid==bvid && t.cid==cid).map_or(0,|t|t.duration_sec as i64);
+    let candidates=lyrics::search(&state,lyrics::Query{title:&title,artist:&artist,video:Some((&bvid,cid)),duration}, &format!("auto:{}",window.label())).await?;
+    if let Some(best)=candidates.into_iter().next(){
+        let synced=best.synced_lyrics.filter(|s|!s.trim().is_empty());
+        let format=if synced.is_some(){"lrc"}else{"plain"};
+        if let Some(content)=synced.or(best.plain_lyrics){
+            let entry=LyricsEntry{track_key,source:best.source,format:format.into(),content,offset_ms:0,updated_at:now};
+            return state.db.upsert_online_lyrics_safe(&entry).await;
         }
     }
 
@@ -1528,30 +1485,10 @@ pub async fn lyrics_preview_refresh(
     title: String,
     owner_name: String,
 ) -> Result<Vec<LyricsCandidate>, SonoraError> {
-    let mut results = Vec::new();
-    if let Ok(Some(lrc)) = state.bili.fetch_bili_cc_subtitle(&bvid, cid).await {
-        if !lrc.trim().is_empty() {
-            results.push(LyricsCandidate {
-                id: format!("bili_cc:{bvid}:{cid}"),
-                source: "bili_cc".into(),
-                title: title.clone(),
-                artist: owner_name.clone(),
-                duration_sec: None,
-                synced_lyrics: Some(lrc),
-                plain_lyrics: None,
-            });
-        }
-    }
-
-    let (clean_title, clean_artist) = clean_music_title(&title, &owner_name);
-    if let Ok(mut lrc_list) = state.bili.search_lrclib(&clean_title, &clean_artist).await {
-        results.append(&mut lrc_list);
-    }
-    let query = format!("{clean_artist} {clean_title}");
-    if let Ok(mut ne_list) = state.bili.search_netease_lyrics(&query).await {
-        results.append(&mut ne_list);
-    }
-    Ok(results)
+    let duration = state.audio.snapshot().await.current_track
+        .filter(|t|t.bvid==bvid && t.cid==cid).map_or(0,|t|t.duration_sec as i64);
+    let (title,artist)=clean_music_title(&title,&owner_name);
+    lyrics::search(&state,lyrics::Query{title:&title,artist:&artist,video:Some((&bvid,cid)),duration},"lyrics").await
 }
 
 #[tauri::command]
@@ -1560,15 +1497,8 @@ pub async fn lyrics_search_candidates(
     query: String,
     artist: Option<String>,
 ) -> Result<Vec<LyricsCandidate>, SonoraError> {
-    let mut results = state
-        .bili
-        .search_lrclib(&query, artist.as_deref().unwrap_or(""))
-        .await
-        .unwrap_or_default();
-    if let Ok(mut ne) = state.bili.search_netease_lyrics(&query).await {
-        results.append(&mut ne);
-    }
-    Ok(results)
+    let duration=state.audio.snapshot().await.duration_ms as i64/1000;
+    lyrics::search(&state,lyrics::Query{title:&query,artist:artist.as_deref().unwrap_or(""),video:None,duration},"lyrics").await
 }
 
 #[tauri::command]
@@ -1577,6 +1507,9 @@ pub async fn lyrics_select_candidate(
     track_key: String,
     candidate: LyricsCandidate,
 ) -> Result<LyricsEntry, SonoraError> {
+    if state.db.get_settings().await?.lyric_locks.get(&track_key).is_some_and(|s| s!=&candidate.source){
+        return Err(SonoraError::InvalidInput("请先解锁当前歌词来源".into()));
+    }
     let format = if candidate.synced_lyrics.is_some() {
         "lrc"
     } else {
@@ -2034,13 +1967,23 @@ pub async fn theme_catalog_fetch(state: State<'_, AppState>) -> Result<ThemeCata
 }
 
 #[tauri::command]
+pub async fn theme_rollback(state:State<'_,AppState>,id:String)->Result<ThemeManifest,SonoraError>{
+    let theme=state.themes.rollback(&state.db,&id,now_secs()).await?;
+    if state.db.get_settings().await?.active_theme_id==id {
+        let _=state.sync_tx.send(SyncEvent::ThemeChanged{theme:theme.clone()});
+    }
+    Ok(theme)
+}
+
+#[tauri::command]
 pub async fn theme_install_from_url(
+    source_id: String,
     state: State<'_, AppState>,
     url: String,
     apply_immediately: Option<bool>,
 ) -> Result<ThemeManifest, SonoraError> {
     let now = now_secs();
-    let theme = state.themes.install_from_url(&state.db, &url, now).await?;
+    let theme = state.themes.install_from_url(&state.db, &url, &source_id, now).await?;
     if apply_immediately.unwrap_or(true) {
         let mut settings = state.db.get_settings().await?;
         settings.active_theme_id = theme.id.clone();

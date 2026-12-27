@@ -1,3 +1,4 @@
+import { Dialog } from "./Dialog";
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { ImagePlus, Loader2, Plus, RotateCcw, Save, Tag, X } from "lucide-react";
@@ -141,7 +142,7 @@ export function TrackMetadataModal({
   return (
     <AnimatePresence>
       {open && (
-        <motion.div
+        <Dialog label="编辑曲目信息"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -171,7 +172,7 @@ export function TrackMetadataModal({
                   </p>
                 )}
               </div>
-              <button
+              <button aria-label="关闭"
                 type="button"
                 onClick={onClose}
                 className="rounded-full p-1 text-white/55 hover:bg-white/10 hover:text-white"
@@ -306,7 +307,7 @@ export function TrackMetadataModal({
                     >
                       <Tag size={10} />
                       {t}
-                      <button
+                      <button aria-label="移除标签"
                         type="button"
                         onClick={() => setTags((prev) => prev.filter((x) => x !== t))}
                         className="ml-0.5 text-indigo-200/70 hover:text-white"
@@ -401,7 +402,7 @@ export function TrackMetadataModal({
               </button>
             </div>
           </motion.form>
-        </motion.div>
+        </Dialog>
       )}
     </AnimatePresence>
   );

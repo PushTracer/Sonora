@@ -1,3 +1,6 @@
+import { LyricOptions,loadStyle } from "./LyricOptions";
+import { ipcSearchCancel } from "../lib/ipc";
+import { parseLrcClient } from "../lib/lrc";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import {
@@ -29,14 +32,6 @@ import {
 } from "../lib/ipc";
 import { latestSpectrum, latestTick, subscribeLiveSpectrum, subscribeLiveTick } from "../lib/liveBus";
 import { SPRING_GENTLE } from "../lib/motion";
-
-export interface ParsedLyricLine {
-  timeMs: number;
-  text: string;
-  translation?: string;
-}
-
-const TIME_TAG_RE = /\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]/g;
 
 function formatTs(ms: number): string {
   const safe = Math.max(0, Math.round(ms));
@@ -74,48 +69,6 @@ function fmtRevTime(unixSec: number): string {
   } catch {
     return String(unixSec);
   }
-}
-
-function parseLrcClient(raw: string): ParsedLyricLine[] {
-  const map = new Map<number, ParsedLyricLine>();
-  for (const rawLine of raw.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    TIME_TAG_RE.lastIndex = 0;
-    const times: number[] = [];
-    let lastEnd = 0;
-    let match: RegExpExecArray | null;
-    while ((match = TIME_TAG_RE.exec(line)) !== null) {
-      if (match.index !== lastEnd) break;
-      lastEnd = match.index + match[0].length;
-      const mins = Number(match[1]);
-      const secs = Number(match[2]);
-      const fracStr = match[3] ?? "";
-      const fracMs =
-        fracStr.length === 1
-          ? Number(fracStr) * 100
-          : fracStr.length === 2
-            ? Number(fracStr) * 10
-            : fracStr.length >= 3
-              ? Number(fracStr.slice(0, 3))
-              : 0;
-      times.push(mins * 60_000 + secs * 1000 + fracMs);
-    }
-    if (times.length === 0) continue;
-    const text = line.slice(lastEnd).trim();
-    if (!text) continue;
-    for (const ts of times) {
-      const existing = map.get(ts);
-      if (existing) {
-        if (!existing.translation && existing.text !== text) {
-          existing.translation = text;
-        }
-      } else {
-        map.set(ts, { timeMs: ts, text });
-      }
-    }
-  }
-  return Array.from(map.values()).sort((a, b) => a.timeMs - b.timeMs);
 }
 
 async function decodeLyricsFile(file: File): Promise<{ text: string; warning?: string }> {
@@ -193,6 +146,11 @@ interface LyricsStageProps {
 
 export function LyricsStage({ track, active }: LyricsStageProps) {
   const trackKey = `${track.bvid}:${track.cid}`;
+  const [style,change]=useState(loadStyle);
+  useEffect(()=>{
+    if(!active){void ipcSearchCancel("lyrics"); void ipcSearchCancel("auto:main");}
+    return ()=>{void ipcSearchCancel("lyrics"); void ipcSearchCancel("auto:main");};
+  },[trackKey,active]);
   const [content, setContent] = useState("");
   const [source, setSource] = useState("loading");
   const [offsetMs, setOffsetMs] = useState(0);
@@ -237,8 +195,10 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
   };
 
   useEffect(() => {
+    if (!active) return;
     const seq = ++loadSeqRef.current;
     searchSeqRef.current++;
+    setSearching(false);setRechecking(false);setCandidates([]);setSearchQ(track.title);
     setSource("loading");
     setContent("");
     setOffsetMs(0);
@@ -260,7 +220,7 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
         if (loadSeqRef.current !== seq || activeTrackKeyRef.current !== trackKey) return;
         setSource("none");
       });
-  }, [trackKey, track.bvid, track.cid, track.title, track.owner_name]);
+  }, [active, trackKey, track.bvid, track.cid, track.title, track.owner_name]);
 
   const lines = useMemo(() => parseLrcClient(content), [content]);
   const linesRef = useRef(lines);
@@ -282,8 +242,13 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
         else break;
       }
       if (idx !== lastIdxRef.current) {
+        lineRefs.current[lastIdxRef.current]?.querySelectorAll("[data-word]").forEach(el=>el.removeAttribute("data-lit"));
         lastIdxRef.current = idx;
         setActiveIdx(idx);
+      }
+      if(list[idx]?.words) {
+        const words=lineRefs.current[idx]?.querySelectorAll<HTMLElement>("[data-word]");
+        words?.forEach(el=>el.toggleAttribute("data-lit",Number(el.dataset.word)<=target));
       }
     });
   }, [trackKey, active]);
@@ -292,9 +257,9 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
     if (manualPaused || lines.length === 0) return;
     const el = lineRefs.current[activeIdx];
     if (el && scrollRef.current) {
-      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.scrollIntoView({ behavior: style.smooth && !matchMedia("(prefers-reduced-motion: reduce)").matches ? "smooth" : "instant", block: "center" });
     }
-  }, [activeIdx, manualPaused, lines.length]);
+  }, [activeIdx, manualPaused, lines.length,style.smooth]);
 
   const handleUserScroll = () => {
     setManualPaused(true);
@@ -491,11 +456,12 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
           className={`flex w-full flex-wrap items-center justify-between gap-2 transition-opacity duration-200 ${
             editorOpen || pickerOpen || revisionsOpen || inlineNotice
               ? "opacity-100"
-              : "opacity-0 group-hover/toolbar:opacity-100 focus-within:opacity-100"
+              : "opacity-0 has-[details[open]]:opacity-100 group-hover/toolbar:opacity-100 focus-within:opacity-100"
           }`}
         >
           <span className="tracking-wide">{sourceLabel(source)}</span>
           <div className="flex flex-wrap items-center gap-1.5">
+            <LyricOptions key={trackKey} trackKey={trackKey} source={source} style={style} change={change}/>
             {lines.length > 0 && (
               <div className="flex items-center gap-1 rounded-full border border-white/10 bg-black/35 px-2 py-0.5 backdrop-blur-md tabular-nums">
                 <button type="button" onClick={() => adjustOffset(-100)} className="hover:text-white" title="提前 100ms">
@@ -580,7 +546,7 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
             const dist = Math.abs(i - activeIdx);
             const isActive = i === activeIdx;
             const isHovered = hoveredIdx === i;
-            const blurPx = isActive || isHovered ? 0 : Math.min(3, dist * 0.85);
+            const blurPx = isActive || isHovered ? 0 : Math.min(style.blur, dist * 0.85);
             const opacity = isActive || isHovered ? 1 : Math.max(0.24, 0.78 - dist * 0.14);
 
             return (
@@ -606,15 +572,16 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
               >
                 <div
                   style={{
+                    fontFamily:style.font,fontSize:style.size,lineHeight:style.spacing,
                     textShadow: isActive ? "0 0 20px rgba(255,255,255,0.32)" : "none",
                   }}
                   className={`text-2xl font-bold leading-snug tracking-tight md:text-3xl ${
                     isActive ? "text-white" : "text-white/85"
                   }`}
                 >
-                  {line.text}
+                  {line.words ? line.words.map((w,j)=><span key={j} data-word={w.start} className="data-[lit]:text-sky-300">{w.text}</span>):line.text}
                 </div>
-                {line.translation && (
+                {style.translation && line.translation && (
                   <div className="mt-1 text-base font-medium text-white/65">{line.translation}</div>
                 )}
               </motion.button>
@@ -666,7 +633,7 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
                 支持直接粘贴纯文本歌词，或使用 [00:12.50] 时间轴格式；保存时自动保留当前偏移与历史记录
               </p>
             </div>
-            <button
+            <button aria-label="关闭"
               type="button"
               onClick={() => setEditorOpen(false)}
               className="rounded-full p-1 text-white/60 hover:bg-white/10 hover:text-white"
@@ -721,9 +688,10 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
         >
           <div className="mb-3 flex items-center justify-between">
             <span className="text-sm font-semibold text-white">{pickerTitle}</span>
-            <button
+            <button aria-label="关闭"
               type="button"
               onClick={() => {
+                searchSeqRef.current++;void ipcSearchCancel("lyrics"); setSearching(false);
                 setPickerOpen(false);
                 setPreviewCand(null);
               }}
@@ -768,7 +736,7 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
                         {c.artist} · {c.source} {c.synced_lyrics ? "· 逐行同步" : "· 纯文本"}
                       </div>
                     </div>
-                    <span className="ml-2 shrink-0 text-[11px] text-indigo-300">预览</span>
+                    <span className="ml-2 shrink-0 text-[11px] text-indigo-300">匹配 {c.confidence??0}% · 预览</span>
                   </button>
                 );
               })}
@@ -826,7 +794,7 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
               <h3 className="text-sm font-semibold text-white">歌词历史版本</h3>
               <p className="text-[11px] text-white/45">随时恢复之前的手写稿、导入稿或在线版本（含偏移）</p>
             </div>
-            <button
+            <button aria-label="关闭"
               type="button"
               onClick={() => setRevisionsOpen(false)}
               className="rounded-full p-1 text-white/60 hover:bg-white/10 hover:text-white"

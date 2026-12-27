@@ -27,6 +27,9 @@ impl Drop for Stream {
 pub struct Subscriptions(Mutex<HashMap<(String, &'static str), Stream>>);
 
 impl Subscriptions {
+    pub fn close_window(&self,label:&str) {
+        self.0.lock().unwrap_or_else(|e|e.into_inner()).retain(|(owner,_),_|owner!=label);
+    }
     fn register(&self, label: &str, kind: &'static str, stream: Stream, engine: &sonora_audio::AudioEngine) {
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
         map.insert((label.into(), kind), stream);
@@ -81,6 +84,7 @@ pub async fn subscribe_playback_tick(
     state: State<'_, AppState>,
     channel: Channel<InvokeResponseBody>,
 ) -> Result<(), SonoraError> {
+    let desktop_lyrics = window.label() == "lyrics";
     let engine = state.audio.clone();
     let id = channel.id();
     let pending = Arc::new(AtomicU32::new(0));
@@ -91,7 +95,7 @@ pub async fn subscribe_playback_tick(
         let mut consecutive_errs = 0u32;
         loop {
             interval.tick().await;
-            if !engine.is_ui_visible() || sent.load(Ordering::Relaxed) >= 16 {
+            if (!desktop_lyrics && !engine.is_ui_visible()) || sent.load(Ordering::Relaxed) >= 16 {
                 continue;
             }
             let (pos_ms, buf_ms, st) = engine.live_tick();
@@ -159,7 +163,7 @@ pub async fn subscribe_sync_events(
     state: State<'_, AppState>,
     channel: Channel<SyncEvent>,
 ) -> Result<(), SonoraError> {
-    let tray = window.label() == "tray-menu";
+    let tray = window.label() != "main";
     let mut rx = state.sync_tx.subscribe();
     let id = channel.id();
     let engine = state.audio.clone();

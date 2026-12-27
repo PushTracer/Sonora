@@ -1,3 +1,4 @@
+import { Dialog } from "./Dialog";
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -252,7 +253,7 @@ export function CommandPalette({ onPlayTrack }: CommandPaletteProps) {
   return (
     <AnimatePresence>
       {open && (
-        <motion.div
+        <Dialog label="搜索曲库"
           className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 pt-[10vh] backdrop-blur-md"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -588,7 +589,7 @@ export function CommandPalette({ onPlayTrack }: CommandPaletteProps) {
               )}
             </div>
           </motion.div>
-        </motion.div>
+        </Dialog>
       )}
     </AnimatePresence>
   );

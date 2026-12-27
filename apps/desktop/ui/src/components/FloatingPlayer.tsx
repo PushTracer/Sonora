@@ -1,0 +1,72 @@
+import {useEffect,useRef,useState} from "react";
+import {getCurrentWindow} from "@tauri-apps/api/window";
+import {invoke} from "@tauri-apps/api/core";
+import {Pause, Play, SkipBack, SkipForward, X} from "lucide-react";
+import {ipcPlayerGetSnapshot,ipcPlayerNext,ipcPlayerPrev,ipcPlayerTogglePause,ipcWindowShowMain,
+  startPlaybackTickStream,startSyncEventStream,type LyricsEntry,type PlaybackSnapshot} from "../lib/ipc";
+import {readDesktop,saveDesktop,showFloating} from "../lib/desktop";
+import {latestTick,subscribeLiveTick} from "../lib/liveBus";
+import {parseLrcClient} from "../lib/lrc";
+import {applyThemeToDocument, hydrateCachedTheme} from "../lib/themeRuntime";
+
+const kind=location.hash==="#lyrics"?"lyrics":"mini";
+export function FloatingPlayer(){
+  const [snap,setSnap]=useState<PlaybackSnapshot|null>(null);
+  const [locked,setLocked]=useState(readDesktop().locked);
+  const lyric=useRef<HTMLDivElement>(null);
+  const key=snap?.track_key;
+  useEffect(()=>{
+    hydrateCachedTheme();
+    let active=true;
+    let changed=false;
+    const stop=startSyncEventStream(event=>{
+      if(event.kind==="playback_changed"){changed=true;setSnap(event.snapshot);}
+      else if(event.kind==="theme_changed")applyThemeToDocument(event.theme,false);
+    });
+    void ipcPlayerGetSnapshot().then(v=>{if(active&&!changed)setSnap(v);});
+    const sync=()=>setLocked(readDesktop().locked);
+    window.addEventListener("storage",sync);
+    return ()=>{active=false; stop();window.removeEventListener("storage",sync);};
+  },[]);
+  useEffect(()=>{
+    if(kind!=="lyrics" || !key)return;
+    let active=true;
+    const stop=startPlaybackTickStream();
+    let unsubscribe=()=>{};
+    void invoke<LyricsEntry|null>("current_desktop_lyrics").then(entry=>{
+      if(!active || !entry || entry.track_key!==key)return;
+      const lines=parseLrcClient(entry.content);
+      if(!lines.length)return;
+      let current=-1;
+      function update(){
+        const time=latestTick.positionMs+(entry?.offset_ms??0);
+        let i=0;
+        while(i+1<lines.length && lines[i+1].timeMs<=time)i++;
+        if(i===current || !lyric.current)return;
+        current=i;
+        lyric.current.textContent=[lines[i].text,lines[i].translation].filter(Boolean).join("\n");
+      }
+      update();
+      unsubscribe=subscribeLiveTick(update);
+    }).catch(()=>{});
+    return ()=>{active=false;unsubscribe();stop();};
+  },[key]);
+  const track=snap?.current_track;
+  const close=async()=>{saveDesktop({[kind]:false});try{await showFloating(kind,false);}catch{saveDesktop({[kind]:true});}};
+  return <div className={"sonora-stage-dark flex h-screen select-none items-center gap-2 px-4 text-white " +
+      (kind==="lyrics"&&locked?"bg-transparent":"glass-dock rounded-2xl bg-slate-950/90")}
+    onMouseDown={e=>{if(e.button===0 && !(e.target as Element).closest("button"))void getCurrentWindow().startDragging();}}>
+    {kind==="mini"?<>
+      <div className="min-w-0 flex-1 cursor-grab">
+        <button className="block w-full truncate text-left text-sm font-semibold" onClick={()=>void ipcWindowShowMain()}>{track?.title||"打开 Sonora"}</button>
+        <div className="mt-1 truncate text-xs text-white/75">{track?.owner_name||"等待播放"}</div>
+      </div>
+      <button aria-label="上一首" onClick={()=>void ipcPlayerPrev()}><SkipBack size={17}/></button>
+      <button className="rounded-full bg-white p-2 text-slate-900" aria-label="播放或暂停" onClick={()=>void ipcPlayerTogglePause()}>
+        {snap?.state==="playing"?<Pause size={18}/>:<Play size={18}/>}</button>
+      <button aria-label="下一首" onClick={()=>void ipcPlayerNext()}><SkipForward size={17}/></button>
+    </>:<div key={key} ref={lyric} className="min-w-0 flex-1 cursor-grab whitespace-pre-line text-center text-2xl font-semibold"
+      style={{textShadow:"0 1px 4px black,0 0 9px black"}}>{track?.title||"等待播放"}</div>}
+    {(kind==="mini"||!locked) && <button aria-label="关闭浮窗" className="p-1" onClick={()=>void close()}><X size={16}/></button>}
+  </div>;
+}

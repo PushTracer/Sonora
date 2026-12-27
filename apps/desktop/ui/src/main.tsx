@@ -4,7 +4,9 @@ import "./styles/tokens.css";
 import { deferred } from "./components/Deferred";
 
 const hash = window.location.hash;
-const Root = deferred(() => hash === "#tray"
+const Root = deferred(() => hash === "#mini" || hash === "#lyrics"
+  ? import("./components/FloatingPlayer").then(m=>m.FloatingPlayer)
+  : hash === "#tray"
   ? import("./components/TrayMenuApp").then((m) => m.TrayMenuApp)
   : hash === "#perf"
     ? import("./components/PerfMonitorApp").then((m) => m.PerfMonitorApp)

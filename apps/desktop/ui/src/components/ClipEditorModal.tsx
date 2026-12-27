@@ -1,3 +1,4 @@
+import { Dialog } from "./Dialog";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -484,7 +485,7 @@ export function ClipEditorModal({
   return (
     <AnimatePresence>
       {open && track && (
-        <motion.div
+        <Dialog label="编辑剪辑"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-md"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -910,7 +911,7 @@ export function ClipEditorModal({
               </div>
             </div>
           </motion.div>
-        </motion.div>
+        </Dialog>
       )}
     </AnimatePresence>
   );

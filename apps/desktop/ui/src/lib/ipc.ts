@@ -515,6 +515,7 @@ export interface LyricsRevision {
 }
 
 export interface LyricsCandidate {
+  confidence?: number;
   id: string;
   source: string;
   title: string;
@@ -641,6 +642,8 @@ export interface AppSettings {
   skip_on_error?: boolean;
   output_device_name?: string | null;
   sync_remote_favorite_on_heart?: boolean;
+  lyric_sources?: string[];
+  lyric_locks?: Record<string,string>;
 }
 
 export type ThemeAppearance = "dark" | "light";
@@ -848,6 +851,7 @@ export type SyncEvent =
   | { kind: "playback_changed"; snapshot: PlaybackSnapshot }
   | { kind: "queue_changed"; queue: QueueSnapshot }
   | { kind: "device_status_changed"; status: AudioDeviceStatus }
+  | { kind: "palette_changed"; bvid:string; cid:number; palette:ColorPalette|null }
   | { kind: "theme_changed"; theme: ThemeManifest }
   | { kind: "update_changed"; status: UpdateStatusSnapshot }
   | { kind: "cookie_refresh_needed" }
@@ -1299,6 +1303,8 @@ export const ipcLyricsPreviewRefresh = (
   ownerName: string,
 ) =>
   invoke<LyricsCandidate[]>("lyrics_preview_refresh", { bvid, cid, title, ownerName });
+export const ipcLyricsPreferences = (order:string[]|null,lock:[string,string]|null) =>
+  invoke<void>("lyrics_preferences",{order,lock});
 export const ipcLyricsSearchCandidates = (query: string, artist?: string) =>
   invoke<LyricsCandidate[]>("lyrics_search_candidates", { query, artist: artist ?? null });
 export const ipcLyricsSelectCandidate = (trackKey: string, candidate: LyricsCandidate) =>
@@ -1359,8 +1365,9 @@ export const ipcThemeCatalogFetch = () =>
   isTauriEnv()
     ? invoke<ThemeCatalogResult>("theme_catalog_fetch")
     : Promise.resolve({ items: [], warnings: [] });
-export const ipcThemeInstallFromUrl = (url: string, applyImmediately = true) =>
-  invoke<ThemeManifest>("theme_install_from_url", { url, applyImmediately });
+export const ipcThemeRollback = (id:string) => invoke<ThemeManifest>("theme_rollback",{id});
+export const ipcThemeInstallFromUrl = (url: string, sourceId:string, applyImmediately = true) =>
+  invoke<ThemeManifest>("theme_install_from_url", { url, sourceId, applyImmediately });
 
 // ---- App Auto-Update Check (U01) ----
 export const ipcUpdateGetStatus = (): Promise<UpdateStatusSnapshot | null> =>
