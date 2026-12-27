@@ -120,7 +120,7 @@ impl BiliClient {
         let env: BiliEnvelope<QrPollData> = resp
             .json()
             .await
-            .map_err(|e| SonoraError::Network(format!("invalid QR poll JSON: {e}")))?;
+            .map_err(|e| SonoraError::Network(format!("invalid QR poll JSON: {}", e.without_url())))?;
         if env.code != 0 {
             return Err(SonoraError::Api {
                 code: env.code,
@@ -176,7 +176,7 @@ impl BiliClient {
         let env: BiliEnvelope<NavData> = resp
             .json()
             .await
-            .map_err(|e| SonoraError::Network(format!("invalid nav JSON: {e}")))?;
+            .map_err(|e| SonoraError::Network(format!("invalid nav JSON: {}", e.without_url())))?;
 
         // Note: Bilibili returns code=-101 with data containing wbi_img when not logged in.
         let Some(data) = env.data else {

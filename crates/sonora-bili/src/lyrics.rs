@@ -258,14 +258,14 @@ impl BiliClient {
         };
 
         let url = normalize_subtitle_url(&track.subtitle_url);
-        let resp = self.send_get_raw(&url).await?;
+        let resp = self.public_get(&url).await?;
         if !resp.status().is_success() {
             return Ok(None);
         }
         let body: BiliSubtitleBody = resp
             .json()
             .await
-            .map_err(|e| SonoraError::Network(format!("subtitle JSON error: {e}")))?;
+            .map_err(|e| SonoraError::Network(format!("subtitle JSON error: {}", e.without_url())))?;
         if body.body.is_empty() {
             return Ok(None);
         }
@@ -320,18 +320,18 @@ impl BiliClient {
 
     async fn fetch_lrclib_url(&self, url: &str) -> Result<Vec<LrcLibItem>, SonoraError> {
         let resp = self
-            .http
+            .public_http
             .get(url)
             .timeout(Duration::from_secs(7))
             .send()
             .await
-            .map_err(|e| SonoraError::Network(format!("lrclib request failed: {e}")))?;
+            .map_err(|e| SonoraError::Network(format!("lrclib request failed: {}", e.without_url())))?;
         if !resp.status().is_success() {
             return Ok(Vec::new());
         }
         resp.json::<Vec<LrcLibItem>>()
             .await
-            .map_err(|e| SonoraError::Network(format!("lrclib JSON error: {e}")))
+            .map_err(|e| SonoraError::Network(format!("lrclib JSON error: {}", e.without_url())))
     }
 
     /// Best-effort fallback search against Netease public lyric API.
@@ -344,20 +344,20 @@ impl BiliClient {
             urlencoding::encode(query)
         );
         let resp = self
-            .http
+            .public_http
             .get(&search_url)
             .header("Referer", "https://music.163.com/")
             .timeout(Duration::from_secs(7))
             .send()
             .await
-            .map_err(|e| SonoraError::Network(format!("netease search failed: {e}")))?;
+            .map_err(|e| SonoraError::Network(format!("netease search failed: {}", e.without_url())))?;
         if !resp.status().is_success() {
             return Ok(Vec::new());
         }
         let parsed: NeteaseSearchResp = resp
             .json()
             .await
-            .map_err(|e| SonoraError::Network(format!("netease search JSON error: {e}")))?;
+            .map_err(|e| SonoraError::Network(format!("netease search JSON error: {}", e.without_url())))?;
         let songs = parsed.result.map(|r| r.songs).unwrap_or_default();
 
         let mut candidates = Vec::new();
@@ -367,7 +367,7 @@ impl BiliClient {
                 song.id
             );
             let lresp = self
-                .http
+                .public_http
                 .get(&lyric_url)
                 .header("Referer", "https://music.163.com/")
                 .timeout(Duration::from_secs(6))

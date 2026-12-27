@@ -33,3 +33,6 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
 sysinfo.workspace = true
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }

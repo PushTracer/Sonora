@@ -243,7 +243,7 @@ impl BiliClient {
         short_url: &str,
         fallback_page: Option<u32>,
     ) -> Result<ResolvedBiliInput, SonoraError> {
-        let resp = self.send_get_raw(short_url).await?;
+        let resp = self.public_get(short_url).await?;
         let final_url = resp.url().as_str().to_string();
         if let Some(parsed) = parse_bili_input(&final_url) {
             return Ok(with_fallback_page(parsed, fallback_page));
@@ -257,9 +257,7 @@ impl BiliClient {
                 return Ok(with_fallback_page(parsed, fallback_page));
             }
         }
-        Err(SonoraError::InvalidInput(format!(
-            "短链跳转目标不是有效的 B 站视频地址：{final_url}"
-        )))
+        Err(SonoraError::InvalidInput("短链跳转目标不是有效的 B 站视频地址".into()))
     }
 
     /// Unified resolution pipeline for BV, AV, full URLs, and `b23.tv` short links:

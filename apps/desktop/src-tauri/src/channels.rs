@@ -81,15 +81,21 @@ pub async fn subscribe_spectrum(
 
 #[tauri::command]
 pub async fn subscribe_sync_events(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     channel: Channel<SyncEvent>,
 ) -> Result<(), SonoraError> {
+    let tray = window.label() == "tray-menu";
     let mut rx = state.sync_tx.subscribe();
     tokio::spawn(async move {
         let mut consecutive_errs = 0u32;
         loop {
             match rx.recv().await {
                 Ok(evt) => {
+                    if tray && !matches!(&evt, SyncEvent::PlaybackChanged { .. }
+                        | SyncEvent::DeviceStatusChanged { .. } | SyncEvent::ThemeChanged { .. }) {
+                        continue;
+                    }
                     // Discrete low-frequency sync events (PlaybackChanged, QueueChanged,
                     // DeviceStatusChanged, ThemeChanged, UpdateChanged, etc.) MUST always be
                     // delivered even when the main window is hidden so tray-menu and background

@@ -873,7 +873,7 @@ export function sonoraCoverUrl(hash: string | null, size: 256 | 800 = 256): stri
 
 export async function ipcPing(): Promise<PingResponse> {
   if (!isTauriEnv()) {
-    return { status: "browser-preview", version: "0.1.5", engine: "mock" };
+    return { status: "browser-preview", version: "0.1.6", engine: "mock" };
   }
   return invoke<PingResponse>("ping");
 }
@@ -1323,6 +1323,7 @@ export const ipcWindowShowMain = () => invoke<void>("window_show_main");
 export const ipcWindowHideTrayMenu = () => invoke<void>("window_hide_tray_menu");
 export const ipcAppQuit = () => invoke<void>("app_quit");
 export const ipcPerfGetMetrics = () => invoke<PerfMetrics>("perf_get_metrics");
+export const ipcPerfMonitorEnabled = () => invoke<boolean>("perf_monitor_enabled");
 export const ipcPerfMonitorSetOpen = (open: boolean) =>
   invoke<void>("perf_monitor_set_open", { open });
 

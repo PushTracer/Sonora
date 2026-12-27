@@ -247,7 +247,7 @@ impl ThemeManager {
                     let bytes = resp
                         .bytes()
                         .await
-                        .map_err(|e| SonoraError::Network(format!("读取响应失败: {e}")))?;
+                        .map_err(|e| SonoraError::Network(format!("读取响应失败: {}", e.without_url())))?;
                     if bytes.len() > MAX_REMOTE_JSON_BYTES {
                         return Err(SonoraError::InvalidInput("远程主题文件超过 512 KB 限制".into()));
                     }
@@ -259,7 +259,7 @@ impl ThemeManager {
                     last_err = format!("HTTP {}", resp.status());
                 }
                 Err(e) => {
-                    last_err = e.to_string();
+                    last_err = e.without_url().to_string();
                 }
             }
         }

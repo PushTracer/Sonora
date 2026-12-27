@@ -7,7 +7,9 @@ use governor::clock::DefaultClock;
 use governor::middleware::NoOpMiddleware;
 use governor::state::{InMemoryState, NotKeyed};
 use governor::{Quota, RateLimiter};
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT_LANGUAGE, COOKIE, ORIGIN, REFERER, USER_AGENT};
+use reqwest::header::{
+    HeaderMap, HeaderValue, ACCEPT_LANGUAGE, COOKIE, ORIGIN, REFERER, USER_AGENT,
+};
 use reqwest::Response;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
@@ -85,7 +87,8 @@ type DirectLimiter = RateLimiter<NotKeyed, InMemoryState, DefaultClock, NoOpMidd
 
 #[derive(Clone)]
 pub struct BiliClient {
-    pub(crate) http: reqwest::Client,
+    http: reqwest::Client,
+    pub(crate) public_http: reqwest::Client,
     limiter: Arc<DirectLimiter>,
     credentials: Arc<RwLock<Option<BiliCredentials>>>,
     buvid: Arc<RwLock<Option<BuvidPair>>>,
@@ -114,12 +117,23 @@ impl BiliClient {
 
         let http = reqwest::Client::builder()
             .default_headers(headers)
+            // Login requests must never replay cookies, form data or signed URLs
+            // to a redirect destination.
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| SonoraError::Network(format!("failed to create HTTP client: {e}")))?;
 
-        let quota = Quota::per_second(NonZeroU32::new(4).unwrap())
-            .allow_burst(NonZeroU32::new(8).unwrap());
+        let public_http = reqwest::Client::builder()
+            .user_agent(CHROME_USER_AGENT)
+            .referer(false)
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|_| SonoraError::Network("无法创建公共资源客户端".into()))?;
+
+        let quota =
+            Quota::per_second(NonZeroU32::new(4).unwrap()).allow_burst(NonZeroU32::new(8).unwrap());
         let limiter = Arc::new(RateLimiter::direct(quota));
 
         let api_base_clean = api_base.into().trim_end_matches('/').to_string();
@@ -127,6 +141,7 @@ impl BiliClient {
 
         Ok(Self {
             http,
+            public_http,
             limiter,
             credentials: Arc::new(RwLock::new(None)),
             buvid: Arc::new(RwLock::new(None)),
@@ -160,15 +175,12 @@ impl BiliClient {
         }
     }
 
-    pub async fn build_cookie_header(&self) -> Option<String> {
+    async fn build_cookie_header(&self) -> Option<String> {
         let creds = self.credentials.read().await.clone();
         self.build_cookie_header_for(creds.as_ref()).await
     }
 
-    pub(crate) async fn build_cookie_header_for(
-        &self,
-        creds: Option<&BiliCredentials>,
-    ) -> Option<String> {
+    async fn build_cookie_header_for(&self, creds: Option<&BiliCredentials>) -> Option<String> {
         let mut parts: Vec<String> = Vec::new();
         if let Some(b) = self.buvid.read().await.as_ref() {
             if !b.buvid3.is_empty() {
@@ -220,7 +232,11 @@ impl BiliClient {
         Ok(())
     }
 
-    pub(crate) async fn set_wbi_keys_from_urls(&self, img_url: &str, sub_url: &str) -> Option<WbiKeys> {
+    pub(crate) async fn set_wbi_keys_from_urls(
+        &self,
+        img_url: &str,
+        sub_url: &str,
+    ) -> Option<WbiKeys> {
         let img_key = extract_key_from_url(img_url)?;
         let sub_key = extract_key_from_url(sub_url)?;
         let keys = WbiKeys {
@@ -232,7 +248,10 @@ impl BiliClient {
         Some(keys)
     }
 
-    pub(crate) async fn ensure_wbi_keys(&self, force_refresh: bool) -> Result<WbiKeys, SonoraError> {
+    pub(crate) async fn ensure_wbi_keys(
+        &self,
+        force_refresh: bool,
+    ) -> Result<WbiKeys, SonoraError> {
         let now = now_unix_secs();
         if !force_refresh {
             if let Some(existing) = self.wbi_keys.read().await.as_ref() {
@@ -248,15 +267,43 @@ impl BiliClient {
         })
     }
 
-    pub(crate) async fn send_get_raw(&self, url: &str) -> Result<Response, SonoraError> {
-        self.wait_rate_limit().await;
-        let mut req = self.http.get(url);
-        if let Some(cookie) = self.build_cookie_header().await {
-            req = req.header(COOKIE, cookie);
+    fn account_url(&self, raw: &str) -> Result<url::Url, SonoraError> {
+        let denied = || SonoraError::InvalidInput("登录请求目标不受信任".into());
+        let url = url::Url::parse(raw).map_err(|_| denied())?;
+        let local = matches!(url.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+            || matches!(url.host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback());
+        let trusted = [&self.api_base, &self.passport_base]
+            .iter()
+            .any(|base| url::Url::parse(base).is_ok_and(|b| b.origin() == url.origin()));
+        let production = url.scheme() == "https"
+            && url.port().is_none()
+            && matches!(
+                url.host_str(),
+                Some("api.bilibili.com" | "passport.bilibili.com")
+            );
+        if !trusted
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || !(production || (local && matches!(url.scheme(), "http" | "https")))
+        {
+            return Err(denied());
         }
-        req.send()
+        Ok(url)
+    }
+
+    pub(crate) async fn public_get(&self, url: &str) -> Result<Response, SonoraError> {
+        self.wait_rate_limit().await;
+        self.public_http
+            .get(url)
+            .header(REFERER, BILI_REFERER)
+            .send()
             .await
-            .map_err(|e| SonoraError::Network(format!("HTTP GET failed: {e}")))
+            .map_err(|e| SonoraError::Network(format!("公共资源请求失败: {}", e.without_url())))
+    }
+
+    async fn send_get_raw(&self, url: &str) -> Result<Response, SonoraError> {
+        let creds = self.get_credentials().await;
+        self.send_get_raw_with_creds(url, creds.as_ref()).await
     }
 
     pub(crate) async fn send_get_raw_with_creds(
@@ -265,13 +312,13 @@ impl BiliClient {
         creds: Option<&BiliCredentials>,
     ) -> Result<Response, SonoraError> {
         self.wait_rate_limit().await;
-        let mut req = self.http.get(url);
+        let mut req = self.http.get(self.account_url(url)?);
         if let Some(cookie) = self.build_cookie_header_for(creds).await {
-            req = req.header(COOKIE, cookie);
+            req = req.header(COOKIE, sensitive_cookie(&cookie)?);
         }
         req.send()
             .await
-            .map_err(|e| SonoraError::Network(format!("HTTP GET failed: {e}")))
+            .map_err(|e| SonoraError::Network(format!("HTTP GET failed: {}", e.without_url())))
     }
 
     pub(crate) async fn get_json<T: DeserializeOwned>(&self, url: &str) -> Result<T, SonoraError> {
@@ -294,10 +341,9 @@ impl BiliClient {
             if !status.is_success() {
                 return Err(SonoraError::Network(format!("HTTP status {status}")));
             }
-            let body = resp
-                .text()
-                .await
-                .map_err(|e| SonoraError::Network(format!("failed to read response body: {e}")))?;
+            let body = resp.text().await.map_err(|e| {
+                SonoraError::Network(format!("failed to read response body: {}", e.without_url()))
+            })?;
             let env: BiliEnvelope<serde_json::Value> = serde_json::from_str(&body)
                 .map_err(|e| SonoraError::Network(format!("invalid JSON envelope: {e}")))?;
 
@@ -365,14 +411,14 @@ impl BiliClient {
         form: &[(String, String)],
     ) -> Result<T, SonoraError> {
         self.wait_rate_limit().await;
-        let mut req = self.http.post(url).form(form);
+        let mut req = self.http.post(self.account_url(url)?).form(form);
         if let Some(cookie) = self.build_cookie_header().await {
-            req = req.header(COOKIE, cookie);
+            req = req.header(COOKIE, sensitive_cookie(&cookie)?);
         }
         let resp = req
             .send()
             .await
-            .map_err(|e| SonoraError::Network(format!("HTTP POST failed: {e}")))?;
+            .map_err(|e| SonoraError::Network(format!("HTTP POST failed: {}", e.without_url())))?;
         let status = resp.status();
         if status.as_u16() == 429 {
             return Err(SonoraError::RateLimited {
@@ -382,10 +428,9 @@ impl BiliClient {
         if !status.is_success() {
             return Err(SonoraError::Network(format!("HTTP status {status}")));
         }
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| SonoraError::Network(format!("failed to read response body: {e}")))?;
+        let body = resp.text().await.map_err(|e| {
+            SonoraError::Network(format!("failed to read response body: {}", e.without_url()))
+        })?;
         let env: BiliEnvelope<serde_json::Value> = serde_json::from_str(&body)
             .map_err(|e| SonoraError::Network(format!("invalid JSON envelope: {e}")))?;
         if env.code != 0 {
@@ -403,6 +448,12 @@ impl BiliClient {
     }
 }
 
+fn sensitive_cookie(cookie: &str) -> Result<HeaderValue, SonoraError> {
+    let mut value = HeaderValue::from_str(cookie).map_err(|_| SonoraError::AuthRequired)?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
 pub fn now_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -416,4 +467,81 @@ fn jitter_ms(attempt: usize) -> u64 {
         .unwrap_or_default()
         .subsec_nanos() as u64;
     (nanos % 250) + (attempt as u64 * 90)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn l10_credentials_only_on_exact_account_origins() {
+        let client = BiliClient::new().unwrap();
+        assert!(client.account_url(DEFAULT_API_BASE).is_ok());
+        assert!(client.account_url(DEFAULT_PASSPORT_BASE).is_ok());
+        for url in [
+            "http://api.bilibili.com",
+            "https://api.bilibili.com.invalid",
+            "https://api.bilibili.com:8443",
+            "https://b23.tv/",
+            "https://user@passport.bilibili.com",
+        ] {
+            assert!(client.account_url(url).is_err());
+        }
+        assert!(!format!("{:?}", sensitive_cookie("dummy=private").unwrap()).contains("private"));
+    }
+
+    #[tokio::test]
+    async fn l10_account_redirect_stops_and_public_get_omits_credentials() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let client = BiliClient::new_with_base_urls(&base, &base).unwrap();
+        client
+            .set_credentials(Some(BiliCredentials {
+                sessdata: "local-test-value".into(),
+                bili_jct: String::new(),
+                dede_user_id: String::new(),
+                dede_user_id_ck_md5: String::new(),
+                refresh_token: String::new(),
+            }))
+            .await;
+        let server = tokio::spawn(async move {
+            for i in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                while !bytes.ends_with(b"\r\n\r\n") && bytes.len() < 8192 {
+                    bytes.push(stream.read_u8().await.unwrap());
+                }
+                let req = String::from_utf8(bytes).unwrap().to_lowercase();
+                if i == 0 {
+                    assert!(req.contains("cookie: sessdata=local-test-value"));
+                    stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: /other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                } else {
+                    assert!(req.starts_with("get /public "));
+                    assert!(!req.contains("cookie:"));
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+        let account = client.send_get_raw(&base).await.unwrap();
+        assert!(account.status().is_redirection());
+        assert!(client
+            .public_get(&format!("{base}/public"))
+            .await
+            .unwrap()
+            .status()
+            .is_success());
+        server.await.unwrap();
+        let err = client
+            .public_get("invalid-url?secret=test-query")
+            .await
+            .unwrap_err();
+        assert!(!err.to_string().contains("test-query"));
+    }
 }

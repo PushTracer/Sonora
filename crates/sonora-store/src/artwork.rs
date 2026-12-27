@@ -48,7 +48,7 @@ impl ArtworkService {
             .default_headers(headers)
             .timeout(Duration::from_secs(15))
             .build()
-            .map_err(|e| SonoraError::Network(format!("failed to build artwork client: {e}")))?;
+            .map_err(|e| SonoraError::Network(format!("failed to build artwork client: {}", e.without_url())))?;
 
         let hot = Cache::builder()
             .max_capacity(256)
@@ -130,7 +130,7 @@ impl ArtworkService {
             .get(&norm)
             .send()
             .await
-            .map_err(|e| SonoraError::Network(format!("cover download failed: {e}")))?;
+            .map_err(|e| SonoraError::Network(format!("cover download failed: {}", e.without_url())))?;
         if !resp.status().is_success() {
             return Err(SonoraError::Network(format!(
                 "cover download returned HTTP {}",
@@ -140,7 +140,7 @@ impl ArtworkService {
         let raw = resp
             .bytes()
             .await
-            .map_err(|e| SonoraError::Network(format!("cover body read failed: {e}")))?;
+            .map_err(|e| SonoraError::Network(format!("cover body read failed: {}", e.without_url())))?;
         sonora_shared::record_net_rx_bytes(raw.len() as u64);
 
         let cache = self.cache.clone();

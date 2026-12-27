@@ -1,4 +1,5 @@
 mod auth;
+mod access;
 mod backup;
 mod channels;
 mod commands;
@@ -850,7 +851,7 @@ pub fn run() {
                 _ => {}
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(access::guard(tauri::generate_handler![
             backup::backup_export,
             backup::backup_preview,
             backup::backup_import,
@@ -968,6 +969,7 @@ pub fn run() {
             commands::window_hide_tray_menu,
             commands::app_quit,
             commands::perf_get_metrics,
+            commands::perf_monitor_enabled,
             commands::perf_monitor_set_open,
             commands::theme_list_installed,
             commands::theme_get_active,
@@ -991,7 +993,7 @@ pub fn run() {
             channels::subscribe_playback_tick,
             channels::subscribe_spectrum,
             channels::subscribe_sync_events,
-        ])
+        ]))
         .run(tauri::generate_context!())
         .expect("error while running Sonora desktop application");
 }

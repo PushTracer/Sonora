@@ -21,7 +21,7 @@ import {
   ipcPlayerPrev,
   ipcPlayerRetry,
   ipcPlayerTogglePause,
-  ipcSettingsGetAll,
+  ipcPerfMonitorEnabled,
   ipcThemeGetActive,
   ipcWindowHideTrayMenu,
   ipcWindowShowMain,
@@ -50,8 +50,8 @@ export function TrayMenuApp() {
     void ipcPlayerGetDeviceStatus()
       .then(setDeviceStatus)
       .catch(() => {});
-    void ipcSettingsGetAll()
-      .then((s) => setPerfOpen(Boolean(s.perf_monitor_enabled)))
+    void ipcPerfMonitorEnabled()
+      .then(setPerfOpen)
       .catch(() => {});
     void ipcThemeGetActive()
       .then((t) => {

@@ -1803,6 +1803,11 @@ pub async fn perf_get_metrics(state: State<'_, AppState>) -> Result<PerfMetrics,
 }
 
 #[tauri::command]
+pub async fn perf_monitor_enabled(state: State<'_, AppState>) -> Result<bool, SonoraError> {
+    Ok(state.db.get_settings().await?.perf_monitor_enabled)
+}
+
+#[tauri::command]
 pub async fn perf_monitor_set_open(
     app: AppHandle,
     state: State<'_, AppState>,
