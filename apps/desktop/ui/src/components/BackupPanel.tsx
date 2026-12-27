@@ -15,9 +15,7 @@ const strategies: Record<ImportPolicy, [string, string]> = {
   replace: ["替换冲突", "同 ID 曲库的原曲目列表将被替换。同键的歌词、剪辑、主题及设置以备份为准，保留其他曲库和歌词历史。"],
 };
 
-function describe(err: unknown) {
-  return err && typeof err === "object" && "message" in err ? String(err.message) : String(err);
-}
+import { errMsg as describe } from "../lib/format";
 
 function saveFile(text: string) {
   const a = document.createElement("a");

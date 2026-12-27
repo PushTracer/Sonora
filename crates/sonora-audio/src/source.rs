@@ -1419,7 +1419,7 @@ fn update_buffered_frontier(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::collections::HashSet;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1469,13 +1469,13 @@ mod tests {
         assert_eq!(chunk_len_for_index(3, total), 0);
     }
 
-    struct MemCacheIndex {
+    pub(crate) struct MemCacheIndex {
         entries: Mutex<HashMap<String, AudioCacheEntry>>,
         evictions: AtomicUsize,
     }
 
     impl MemCacheIndex {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             Self {
                 entries: Mutex::new(HashMap::new()),
                 evictions: AtomicUsize::new(0),
@@ -1702,6 +1702,11 @@ mod tests {
             src2.read_exact(&mut tail_buf).unwrap();
             assert_eq!(&tail_buf[..], &payload_v1[tail_off as usize..]);
 
+            // A repeated read within the same source must reuse the hot Arc.
+            for idx in [3, 5] {
+                let before = src2.hot_chunks.get(&idx).expect("read should populate memory");
+                assert!(Arc::ptr_eq(&before, &src2.ensure_chunk(idx).unwrap()));
+            }
             let reqs = server_state.lock().unwrap().requests.clone();
             assert!(
                 reqs.iter().any(|&(s, e)| s == 0 && e == 0),

@@ -23,6 +23,7 @@ use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 
 pub mod backup;
 pub mod history;
+mod session;
 
 pub const DEFAULT_LIBRARY_ID: &str = "default_library";
 pub const DEFAULT_LIBRARY_TITLE: &str = "自建曲库";
@@ -6256,51 +6257,6 @@ impl Database {
         Ok(())
     }
 
-    pub async fn get_playback_session(
-        &self,
-    ) -> Result<Option<PersistedPlaybackSession>, SonoraError> {
-        let row = sqlx::query("SELECT value_json FROM app_settings WHERE key = ?1")
-            .bind(PLAYBACK_SESSION_KEY)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(db_err)?;
-        let Some(r) = row else {
-            return Ok(None);
-        };
-        let json: String = r.get("value_json");
-        match serde_json::from_str::<PersistedPlaybackSession>(&json) {
-            Ok(session) => Ok(Some(session)),
-            Err(_) => Ok(None),
-        }
-    }
-
-    pub async fn save_playback_session(
-        &self,
-        session: &PersistedPlaybackSession,
-        now: i64,
-    ) -> Result<(), SonoraError> {
-        let mut to_save = session.clone();
-        to_save.updated_at = now;
-        let json = serde_json::to_string(&to_save)
-            .map_err(|e| SonoraError::Database(format!("playback session serialize error: {e}")))?;
-        sqlx::query(
-            r#"
-            INSERT INTO app_settings (key, value_json, updated_at)
-            VALUES (?1, ?2, ?3)
-            ON CONFLICT(key) DO UPDATE SET
-                value_json = excluded.value_json,
-                updated_at = excluded.updated_at
-            "#,
-        )
-        .bind(PLAYBACK_SESSION_KEY)
-        .bind(json)
-        .bind(now)
-        .execute(&self.pool)
-        .await
-        .map_err(db_err)?;
-        Ok(())
-    }
-
     // ---- Installed Themes & Plugin Sources ----
 
     pub async fn list_installed_themes(&self) -> Result<Vec<ThemeManifest>, SonoraError> {
@@ -8354,6 +8310,7 @@ mod tests {
             .await
             .unwrap();
         let mut tx = db.pool().begin().await.unwrap();
+        let import_start = std::time::Instant::now();
         let genres = ["ACG", "Rock", "Jazz", "Piano", "OST", "Live", "Vocaloid", "Synth"];
         let albums = ["Album-A", "Album-B", "Album-C", "Album-D", "Midnight-OST"];
         for i in 0..10_000i64 {
@@ -8423,6 +8380,7 @@ mod tests {
         }
         tx.commit().await.unwrap();
 
+        eprintln!("10k fixture transaction: {:?}", import_start.elapsed());
         let bench_queries: [(&str, LocalLibrarySearchQuery); 4] = [
             (
                 "keyword_title_10k",
@@ -8482,8 +8440,8 @@ mod tests {
                 assert!(!res.items.is_empty(), "{label} should return hits");
             }
             samples_us.sort_unstable();
-            let median_ms = samples_us[samples_us.len() / 2] as f64 / 1000.0;
-            let p95_ms = samples_us[(samples_us.len() * 95) / 100] as f64 / 1000.0;
+            let median_ms = samples_us[(samples_us.len() - 1) / 2] as f64 / 1000.0;
+            let p95_ms = samples_us[(samples_us.len() * 95).div_ceil(100) - 1] as f64 / 1000.0;
             println!(
                 "[L03 10k bench] {label}: hits={last_total}, median={median_ms:.2}ms, p95={p95_ms:.2}ms"
             );
@@ -9102,6 +9060,9 @@ mod tests {
         {
             let db = Database::open(&db_path).await.unwrap();
             db.save_playback_session(&session, 2000).await.unwrap();
+            db.checkpoint_position("BV1SESS0002", 202, 80_000, 2001).await.unwrap();
+            assert_eq!(db.get_playback_session().await.unwrap().unwrap().position_ms, 42_500);
+            db.checkpoint_position("BV1SESS0001", session.items[0].cid, 45_000, 2002).await.unwrap();
             db.close().await;
         }
 
@@ -9115,7 +9076,9 @@ mod tests {
             assert_eq!(loaded.cursor, Some(1));
             assert_eq!(loaded.current_index, Some(0));
             assert_eq!(loaded.mode, sonora_shared::PlayMode::Shuffle);
-            assert_eq!(loaded.position_ms, 42_500);
+            assert_eq!(loaded.position_ms, 45_000);
+            db.save_playback_session(&session, 2003).await.unwrap();
+            assert_eq!(db.get_playback_session().await.unwrap().unwrap().position_ms, 42_500);
             assert_eq!(loaded.duration_ms, 200_000);
             db.close().await;
         }

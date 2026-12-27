@@ -258,6 +258,7 @@ pub struct PerfMetrics {
     pub codec_label: Option<String>,
     pub sample_rate: Option<u32>,
     pub underrun_count: u64,
+    pub underrun_ms: u64,
 }
 
 fn default_loudness_target_lufs() -> f32 {

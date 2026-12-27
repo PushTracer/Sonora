@@ -1,16 +1,17 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles/tokens.css";
-import App from "./App";
-import { PerfMonitorApp } from "./components/PerfMonitorApp";
-import { TrayMenuApp } from "./components/TrayMenuApp";
+import { deferred } from "./components/Deferred";
 
 const hash = window.location.hash;
-const Root =
-  hash === "#tray" ? TrayMenuApp : hash === "#perf" ? PerfMonitorApp : App;
+const Root = deferred(() => hash === "#tray"
+  ? import("./components/TrayMenuApp").then((m) => m.TrayMenuApp)
+  : hash === "#perf"
+    ? import("./components/PerfMonitorApp").then((m) => m.PerfMonitorApp)
+    : import("./App").then((m) => m.App));
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <Root />
+    <Root enabled />
   </StrictMode>,
 );

@@ -62,8 +62,6 @@ import {
   isBiliLinkOrId,
   isCancelledError,
   isTauriEnv,
-  startPlaybackTickStream,
-  startSpectrumStream,
   startSyncEventStream,
   type LocalPlaylist,
   type LocalPlaylistItem,
@@ -72,7 +70,8 @@ import {
   type Track,
   type TrackPart,
 } from "./lib/ipc";
-import { publishTick, subscribeLiveTick } from "./lib/liveBus";
+import { useTelemetry, stateToCode } from "./lib/useTelemetry";
+import { publishTick } from "./lib/liveBus";
 import { useAuthStore } from "./store/authStore";
 import { useLibraryStore } from "./store/libraryStore";
 import { usePlayerStore } from "./store/playerStore";
@@ -82,24 +81,26 @@ import { useUpdateStore } from "./store/updateStore";
 import { hydrateCachedTheme } from "./lib/themeRuntime";
 import { AudioSettingsModal } from "./components/AudioSettingsModal";
 import { HistoryPanel } from "./components/HistoryPanel";
-import { ClipEditorModal } from "./components/ClipEditorModal";
+import { deferred } from "./components/Deferred";
 import { CommandPalette } from "./components/CommandPalette";
-import { ImportModal, type ImportModalTab } from "./components/ImportModal";
+import type { ImportModalTab } from "./components/ImportModal";
 import {
   LibraryMaintenanceModal,
   type MaintenanceTab,
 } from "./components/LibraryMaintenanceModal";
-import { NowPlaying } from "./components/NowPlaying";
 import { PlayerDock } from "./components/PlayerDock";
 import { QrLoginModal } from "./components/QrLoginModal";
 import { QueueDrawer } from "./components/QueueDrawer";
 import { Sidebar } from "./components/Sidebar";
-import { ThemeStudioModal } from "./components/ThemeStudioModal";
 import { TrackTable, trackToPlayable } from "./components/TrackTable";
 import { SmartPlaylistModal } from "./components/SmartPlaylistModal";
 import { TrackMetadataModal } from "./components/TrackMetadataModal";
 
 const DEFAULT_LIBRARY_ID = "default_library";
+const NowPlaying = deferred(() => import("./components/NowPlaying").then((m) => m.NowPlaying));
+const ThemeStudioModal = deferred(() => import("./components/ThemeStudioModal").then((m) => m.ThemeStudioModal));
+const ClipEditorModal = deferred(() => import("./components/ClipEditorModal").then((m) => m.ClipEditorModal));
+const ImportModal = deferred(() => import("./components/ImportModal").then((m) => m.ImportModal));
 
 export function App() {
   const setSession = useAuthStore((s) => s.setSession);
@@ -288,6 +289,7 @@ export function App() {
     }).catch(showError);
   };
 
+  useTelemetry(windowHidden, nowPlayingOpen);
   useEffect(() => {
     const cached = hydrateCachedTheme();
     setActiveTheme(cached);
@@ -301,52 +303,7 @@ export function App() {
     void refreshLocalLibrary();
     void ipcUiSetVisibility(!document.hidden);
 
-    let stopTick: (() => void) | undefined;
-    let stopSpec: (() => void) | undefined;
-    let stopSync: (() => void) | undefined;
-
-    let lastTickTs = Date.now();
-    let lastReconcileTs = 0;
-
-    const stateToCode = (st: string) =>
-      st === "buffering" ? 1 : st === "playing" ? 2 : st === "paused" ? 3 : st === "error" ? 4 : 0;
-
-    const stopLiveWatch = subscribeLiveTick((frame) => {
-      lastTickTs = Date.now();
-      // Reconcile immediately whenever binary tick state diverges from Zustand discrete state
-      // (e.g., buffering -> playing, buffering -> error, playing -> paused on device unplug) (A05).
-      const storeCode = stateToCode(usePlayerStore.getState().state);
-      if (frame.state !== storeCode) {
-        const now = Date.now();
-        if (now - lastReconcileTs > 350) {
-          lastReconcileTs = now;
-          void ipcPlayerGetSnapshot().then((snap) => {
-            if (snap) applySnapshot(snap);
-          });
-        }
-      }
-    });
-
-    const watchdogTimer = window.setInterval(() => {
-      if (document.hidden) return;
-      const curState = usePlayerStore.getState().state;
-      if (curState !== "playing" && curState !== "buffering") return;
-      if (Date.now() - lastTickTs > 1500) {
-        void ipcPlayerGetSnapshot().then((snap) => {
-          if (!snap) return;
-          applySnapshot(snap);
-          publishTick(snap.position_ms, snap.buffered_ms, stateToCode(snap.state));
-        });
-      }
-    }, 1000);
-
-    startPlaybackTickStream().then((fn) => {
-      stopTick = fn;
-    });
-    startSpectrumStream().then((fn) => {
-      stopSpec = fn;
-    });
-    startSyncEventStream((evt) => {
+    const stopSync = startSyncEventStream((evt) => {
       if (evt.kind === "playback_changed") {
         applySnapshot(evt.snapshot);
       } else if (evt.kind === "queue_changed") {
@@ -376,12 +333,9 @@ export function App() {
         void ipcFavListFolders().then(setFolders);
         void refreshFavoriteState();
       }
-    }).then((fn) => {
-      stopSync = fn;
     });
 
     const syncOnRestore = () => {
-      lastTickTs = Date.now();
       void ipcUiSetVisibility(true);
       void Promise.all([
         ipcPlayerGetSnapshot(),
@@ -426,11 +380,7 @@ export function App() {
     window.addEventListener("focus", onFocus);
 
     return () => {
-      stopLiveWatch();
-      window.clearInterval(watchdogTimer);
-      stopTick?.();
-      stopSpec?.();
-      stopSync?.();
+      stopSync();
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("focus", onFocus);
     };
@@ -1663,13 +1613,14 @@ export function App() {
         </div>
       </dialog>
       <QueueDrawer />
-      <NowPlaying />
+      <NowPlaying enabled={nowPlayingOpen} />
       <CommandPalette
         onPlayTrack={(t, part, cid) => void resolveAndPlayTrack(t, part, cid)}
       />
       <AudioSettingsModal />
-      <ThemeStudioModal onNotice={showToast} onError={showError} />
+      <ThemeStudioModal enabled={themeStudioOpen} onNotice={showToast} onError={showError} />
       <ClipEditorModal
+        enabled={!!clipTarget}
         open={Boolean(clipTarget)}
         track={clipTarget?.track ?? null}
         cid={clipTarget?.cid ?? 0}
@@ -1681,6 +1632,7 @@ export function App() {
         onError={showError}
       />
       <ImportModal
+        enabled={importOpen}
         open={importOpen}
         initialTab={importTab}
         playlists={playlists}

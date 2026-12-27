@@ -17,8 +17,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
-      - run: npm ci || npm install
+          node-version: 22
+      - run: npm ci
+      - run: npm run lint -- --max-warnings 0
+      - run: npm test
       - run: npm run build
 
   audit:
@@ -43,7 +45,7 @@ jobs:
           python3 -c 'import json, glob; json.load(open("themes/registry.json")); [json.load(open(p)) for p in glob.glob("themes/packs/*.json")]; print("Theme JSON valid")'
 
   rust-check:
-    name: Rust Core Tests (Windows)
+    name: Rust Workspace Tests (Windows)
     runs-on: windows-latest
     env:
       RUSTUP_TOOLCHAIN: stable
@@ -51,4 +53,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p sonora-shared -p sonora-store -p sonora-bili -p sonora-audio
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm --prefix apps/desktop/ui ci
+      - run: npm --prefix apps/desktop/ui run build
+      - run: cargo test --workspace --locked

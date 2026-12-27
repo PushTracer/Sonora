@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+use std::{collections::HashMap, sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 use sonora_shared::{CacheStats, SonoraError};
 
@@ -31,6 +32,28 @@ pub struct CacheManager {
     covers_dir: PathBuf,
     custom_covers_dir: PathBuf,
     audio_dir: PathBuf,
+    usage: Arc<Mutex<Option<Usage>>>,
+}
+
+#[derive(Debug)]
+struct Usage {
+    stats: CacheStats,
+    sizes: HashMap<PathBuf, u64>,
+    refreshed: Instant,
+}
+
+impl Usage {
+    fn record(&mut self, path: PathBuf, bytes: u64, audio: bool) {
+        let previous = self.sizes.insert(path, bytes);
+        let stats = &mut self.stats;
+        let (size, count) = if audio {
+            (&mut stats.audio_bytes, &mut stats.audio_entries)
+        } else {
+            (&mut stats.cover_bytes, &mut stats.cover_entries)
+        };
+        *size = size.saturating_sub(previous.unwrap_or(0)).saturating_add(bytes);
+        if previous.is_none() { *count += 1; }
+    }
 }
 
 impl CacheManager {
@@ -46,6 +69,7 @@ impl CacheManager {
         std::fs::create_dir_all(&audio_dir)
             .map_err(|e| SonoraError::Cache(format!("failed to create audio dir: {e}")))?;
         Ok(Self {
+            usage: Arc::default(),
             root_dir,
             covers_dir,
             custom_covers_dir,
@@ -81,47 +105,68 @@ impl CacheManager {
     }
 
     pub fn get_stats(&self) -> Result<CacheStats, SonoraError> {
-        let (cover_bytes, cover_entries) = dir_stats(&self.covers_dir)?;
-        let (audio_bytes, audio_entries) = dir_stats(&self.audio_dir)?;
-        Ok(CacheStats {
-            audio_bytes,
-            audio_entries,
-            cover_bytes,
-            cover_entries,
-        })
+        self.stats(true)
+    }
+
+    pub fn monitor_stats(&self) -> Result<CacheStats, SonoraError> {
+        self.stats(false)
+    }
+
+    fn stats(&self, force: bool) -> Result<CacheStats, SonoraError> {
+        let mut guard = self.usage.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(snapshot) = guard.as_ref() {
+            if !force && snapshot.refreshed.elapsed() < Duration::from_secs(60) {
+                return Ok(snapshot.stats.clone());
+            }
+        }
+        let mut snapshot = Usage { stats: CacheStats::default(), sizes: HashMap::new(), refreshed: Instant::now() };
+        for dir in [&self.audio_dir, &self.covers_dir] {
+            let entries = std::fs::read_dir(dir).map_err(|e| SonoraError::Cache(e.to_string()))?;
+            for entry in entries.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_file() {
+                        snapshot.record(entry.path(), meta.len(), dir == &self.audio_dir);
+                    }
+                }
+            }
+        }
+        let stats = snapshot.stats.clone();
+        *guard = Some(snapshot);
+        Ok(stats)
+    }
+
+    pub fn track_file(&self, path: PathBuf) {
+        if path.parent() != Some(self.audio_dir()) && path.parent() != Some(self.covers_dir()) { return; }
+        if let Some(snapshot) = self.usage.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            if let Ok(meta) = path.metadata() {
+                let audio = path.parent() == Some(self.audio_dir());
+                snapshot.record(path, meta.len(), audio);
+            }
+        }
+    }
+
+    pub fn invalidate_stats(&self) {
+        *self.usage.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// Evicts oldest cover files by modification time until total size <= `max_bytes`.
     pub fn evict_covers_lru(&self, max_bytes: u64) -> Result<u64, SonoraError> {
-        evict_dir_lru(&self.covers_dir, max_bytes)
+        let n = evict_dir_lru(&self.covers_dir, max_bytes)?;
+        if n > 0 { self.invalidate_stats(); }
+        Ok(n)
     }
 
     pub fn clear_covers(&self) -> Result<(), SonoraError> {
-        clear_dir_files(&self.covers_dir, &[])
+        let result = clear_dir_files(&self.covers_dir, &[]);
+        self.invalidate_stats();
+        result
     }
 
     pub fn clear_audio_except(&self, protected: &[String]) -> Result<(), SonoraError> {
-        clear_dir_files(&self.audio_dir, protected)
+        let result = clear_dir_files(&self.audio_dir, protected);
+        self.invalidate_stats();
+        result
     }
-}
-
-fn dir_stats(dir: &Path) -> Result<(u64, u64), SonoraError> {
-    if !dir.exists() {
-        return Ok((0, 0));
-    }
-    let mut bytes = 0u64;
-    let mut count = 0u64;
-    let entries = std::fs::read_dir(dir)
-        .map_err(|e| SonoraError::Cache(format!("failed to read cache dir: {e}")))?;
-    for entry in entries.flatten() {
-        if let Ok(meta) = entry.metadata() {
-            if meta.is_file() {
-                bytes = bytes.saturating_add(meta.len());
-                count = count.saturating_add(1);
-            }
-        }
-    }
-    Ok((bytes, count))
 }
 
 fn evict_dir_lru(dir: &Path, max_bytes: u64) -> Result<u64, SonoraError> {
@@ -227,6 +272,11 @@ mod tests {
         let stats = manager.get_stats().unwrap();
         assert_eq!(stats.cover_entries, 3);
         assert_eq!(stats.cover_bytes, 300);
+        std::fs::write(&p3, vec![3u8; 90]).unwrap();
+        manager.track_file(p3.clone());
+        manager.track_file(p3.clone());
+        assert_eq!(manager.monitor_stats().unwrap().cover_bytes, 290);
+        assert_eq!(manager.monitor_stats().unwrap().cover_entries, 3);
 
         let evicted = manager.evict_covers_lru(200).unwrap();
         assert_eq!(evicted, 1);

@@ -730,6 +730,7 @@ export interface PerfMetrics {
   codec_label: string | null;
   sample_rate: number | null;
   underrun_count: number;
+  underrun_ms: number;
 }
 
 export interface CacheStats {
@@ -873,7 +874,7 @@ export function sonoraCoverUrl(hash: string | null, size: 256 | 800 = 256): stri
 
 export async function ipcPing(): Promise<PingResponse> {
   if (!isTauriEnv()) {
-    return { status: "browser-preview", version: "0.1.6", engine: "mock" };
+    return { status: "browser-preview", version: "0.2.0", engine: "mock" };
   }
   return invoke<PingResponse>("ping");
 }
@@ -1387,7 +1388,27 @@ function toDataView(raw: unknown): DataView | null {
 /**
  * Starts the 20Hz binary tick channel piping frames straight into `liveBus` (zero React re-renders).
  */
-export async function startPlaybackTickStream(): Promise<() => void> {
+function subscribe<T>(command: string, channel: Channel<T>, binary = false) {
+  let stopped = false;
+  const onFrame = channel.onmessage;
+  let received = 0;
+  channel.onmessage = (frame) => {
+    if (stopped) return;
+    if (binary && ++received % 8 === 0) void invoke("stream_ack", { id: channel.id });
+    onFrame(frame);
+  };
+  const ready = invoke(command, { channel }).catch(() => {
+    if (!stopped) console.warn("Sonora stream unavailable", command);
+  });
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    channel.onmessage = () => {};
+    void ready.then(() => invoke("unsubscribe_stream", { id: channel.id })).catch(() => {});
+  };
+}
+
+export function startPlaybackTickStream(): () => void {
   if (!isTauriEnv()) return () => {};
   const channel = new Channel<ArrayBuffer>();
   channel.onmessage = (raw) => {
@@ -1398,16 +1419,13 @@ export async function startPlaybackTickStream(): Promise<() => void> {
     const state = view.getUint8(16);
     publishTick(pos, buf, state);
   };
-  await invoke("subscribe_playback_tick", { channel });
-  return () => {
-    channel.onmessage = () => {};
-  };
+  return subscribe("subscribe_playback_tick", channel, true);
 }
 
 /**
  * Starts the 60Hz binary 128-byte FFT spectrum channel piping frames straight into `liveBus`.
  */
-export async function startSpectrumStream(): Promise<() => void> {
+export function startSpectrumStream(): () => void {
   if (!isTauriEnv()) return () => {};
   const reusableBands = new Float32Array(32);
   const channel = new Channel<ArrayBuffer>();
@@ -1419,18 +1437,12 @@ export async function startSpectrumStream(): Promise<() => void> {
     }
     publishSpectrum(reusableBands);
   };
-  await invoke("subscribe_spectrum", { channel });
-  return () => {
-    channel.onmessage = () => {};
-  };
+  return subscribe("subscribe_spectrum", channel, true);
 }
 
-export async function startSyncEventStream(onEvent: (event: SyncEvent) => void): Promise<() => void> {
+export function startSyncEventStream(onEvent: (event: SyncEvent) => void): () => void {
   if (!isTauriEnv()) return () => {};
   const channel = new Channel<SyncEvent>();
   channel.onmessage = onEvent;
-  await invoke("subscribe_sync_events", { channel });
-  return () => {
-    channel.onmessage = () => {};
-  };
+  return subscribe("subscribe_sync_events", channel);
 }

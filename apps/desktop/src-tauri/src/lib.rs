@@ -95,6 +95,7 @@ pub struct AppState {
 
 struct DbAudioCacheIndex {
     db: Database,
+    cache: CacheManager,
 }
 
 impl AudioCacheIndex for DbAudioCacheIndex {
@@ -112,7 +113,12 @@ impl AudioCacheIndex for DbAudioCacheIndex {
         entry: AudioCacheEntry,
     ) -> Pin<Box<dyn Future<Output = Result<(), SonoraError>> + Send>> {
         let db = self.db.clone();
-        Box::pin(async move { db.upsert_audio_cache_entry(&entry).await })
+        let cache = self.cache.clone();
+        Box::pin(async move {
+            db.upsert_audio_cache_entry(&entry).await?;
+            cache.track_file(entry.file_path.into());
+            Ok(())
+        })
     }
 
     fn delete_entry(
@@ -130,7 +136,12 @@ impl AudioCacheIndex for DbAudioCacheIndex {
         protected_keys: Vec<String>,
     ) -> Pin<Box<dyn Future<Output = Result<u64, SonoraError>> + Send>> {
         let db = self.db.clone();
-        Box::pin(async move { db.evict_audio_cache_lru_protected(max_bytes, &protected_keys).await })
+        let cache = self.cache.clone();
+        Box::pin(async move {
+            let n = db.evict_audio_cache_lru_protected(max_bytes, &protected_keys).await?;
+            if n > 0 { cache.invalidate_stats(); }
+            Ok(n)
+        })
     }
 }
 
@@ -316,6 +327,7 @@ pub fn run() {
         .init();
 
     tauri::Builder::default()
+        .manage(channels::Subscriptions::default())
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("sonora-context-menu")
                 .js_init_script_on_all_frames(include_str!("context-menu.js"))
@@ -388,7 +400,7 @@ pub fn run() {
                 db: db.clone(),
             });
             let cache_index: Arc<dyn AudioCacheIndex> =
-                Arc::new(DbAudioCacheIndex { db: db.clone() });
+                Arc::new(DbAudioCacheIndex { db: db.clone(), cache: cache.clone() });
             let runtime_handle = tauri::async_runtime::handle().inner().clone();
             let audio = AudioEngine::new_with_cache(
                 cache.audio_dir().to_path_buf(),
@@ -453,13 +465,13 @@ pub fn run() {
                         let visible = win.is_visible().unwrap_or(true);
                         if visible {
                             let _ = win.hide();
-                            audio_for_hk.set_spectrum_subscribed(false);
+                            audio_for_hk.set_ui_visible(false);
                             let perf = app_handle_hk.state::<AppState>().perf.clone();
                             schedule_idle_trim(perf);
                         } else {
                             let _ = win.show();
                             let _ = win.set_focus();
-                            audio_for_hk.set_spectrum_subscribed(true);
+                            audio_for_hk.set_ui_visible(true);
                         }
                     }
                 }
@@ -645,9 +657,9 @@ pub fn run() {
                                         );
                                     }
                                 }
-                                if !audio_bg.is_spectrum_subscribed() {
+                                if !audio_bg.is_ui_visible() {
                                     tokio::time::sleep(Duration::from_millis(600)).await;
-                                    if !audio_bg.is_spectrum_subscribed() {
+                                    if !audio_bg.is_ui_visible() {
                                         let _ = tokio::task::spawn_blocking(move || {
                                             perf_bg.trim_idle_webview_memory()
                                         })
@@ -732,7 +744,7 @@ pub fn run() {
                                     let _ = win.show();
                                     let _ = win.unminimize();
                                     let _ = win.set_focus();
-                                    handle.state::<AppState>().audio.set_spectrum_subscribed(true);
+                                    handle.state::<AppState>().audio.set_ui_visible(true);
                                 }
                             }
                             MouseButton::Right => {
@@ -784,7 +796,14 @@ pub fn run() {
                         let (pos_ms, _, state_u8) = audio_ckpt.live_tick();
                         if state_u8 == PlaybackState::Playing.to_u8() && last_saved_pos != Some(pos_ms) {
                             last_saved_pos = Some(pos_ms);
-                            persist_playback_session(&db_ckpt, &audio_ckpt).await;
+                            let snap = audio_ckpt.snapshot().await;
+                            if snap.state == PlaybackState::Playing {
+                                if let Some(track) = snap.current_track {
+                                    if let Err(e) = db_ckpt.checkpoint_position(&track.bvid, track.cid, snap.position_ms, now_secs()).await {
+                                        warn!("position checkpoint failed: {e}");
+                                    }
+                                }
+                            }
                         }
                     }
                 });
@@ -823,10 +842,10 @@ pub fn run() {
                     let was_min = main_minimized.swap(is_min, Ordering::AcqRel);
                     let state = window.state::<AppState>();
                     if is_min && !was_min {
-                        state.audio.set_spectrum_subscribed(false);
+                        state.audio.set_ui_visible(false);
                         schedule_idle_trim(state.perf.clone());
                     } else if !is_min && was_min {
-                        state.audio.set_spectrum_subscribed(true);
+                        state.audio.set_ui_visible(true);
                     }
                 }
                 WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
@@ -836,7 +855,7 @@ pub fn run() {
                     let audio = state.audio.clone();
                     let perf = state.perf.clone();
                     let app = window.app_handle().clone();
-                    audio.set_spectrum_subscribed(false);
+                    audio.set_ui_visible(false);
                     let _ = window.hide();
                     tauri::async_runtime::spawn(async move {
                         if db.get_settings().await.map(|s| s.close_to_tray).unwrap_or(true) {
@@ -944,9 +963,9 @@ pub fn run() {
             commands::player_get_snapshot,
             commands::player_get_queue,
             commands::player_probe_quality,
-            commands::play_history_list,
-            commands::history_page,
-            commands::history_delete,
+            commands::history::play_history_list,
+            commands::history::history_page,
+            commands::history::history_delete,
             commands::search_bili,
             commands::search_cancel,
             commands::resolve_bili_input,
@@ -993,6 +1012,8 @@ pub fn run() {
             channels::subscribe_playback_tick,
             channels::subscribe_spectrum,
             channels::subscribe_sync_events,
+            channels::unsubscribe_stream,
+            channels::stream_ack,
         ]))
         .run(tauri::generate_context!())
         .expect("error while running Sonora desktop application");

@@ -22,6 +22,7 @@ pub struct RealtimeFlags {
     pub is_playing: AtomicBool,
     pub active_generation: AtomicU64,
     pub played_frames: AtomicU64,
+    pub underrun_events: AtomicU64,
     pub underrun_count: AtomicU64,
     pub draining_eof: AtomicBool,
     pub eof_drained: AtomicBool,
@@ -35,6 +36,7 @@ impl Default for RealtimeFlags {
             is_playing: AtomicBool::new(false),
             active_generation: AtomicU64::new(1),
             played_frames: AtomicU64::new(0),
+            underrun_events: AtomicU64::new(0),
             underrun_count: AtomicU64::new(0),
             draining_eof: AtomicBool::new(false),
             eof_drained: AtomicBool::new(false),
@@ -370,6 +372,7 @@ struct CallbackState {
     last_l: f32,
     last_r: f32,
     fade_step: u32,
+    underrun_generation: Option<u64>,
 }
 
 impl CallbackState {
@@ -380,6 +383,7 @@ impl CallbackState {
             last_l: 0.0,
             last_r: 0.0,
             fade_step: 64,
+            underrun_generation: None,
         }
     }
 
@@ -387,6 +391,7 @@ impl CallbackState {
     fn next_stereo_frame(&mut self) -> (f32, f32) {
         // When paused, do NOT pop from the ring buffer so zero queued frames are lost on resume.
         if !self.flags.is_playing.load(Ordering::Acquire) {
+            self.underrun_generation = None;
             return self.fade_out_frame();
         }
 
@@ -398,6 +403,7 @@ impl CallbackState {
                         // Discard stale pre-seek / pre-switch frames immediately without advancing clock.
                         continue;
                     }
+                    self.underrun_generation = None;
                     self.last_l = frame.l;
                     self.last_r = frame.r;
                     self.fade_step = 0;
@@ -406,8 +412,13 @@ impl CallbackState {
                 }
                 Err(_) => {
                     if self.flags.draining_eof.load(Ordering::Acquire) {
+                        self.underrun_generation = None;
                         self.flags.eof_drained.store(true, Ordering::Release);
                     } else {
+                        if self.underrun_generation != Some(active_gen) {
+                            self.underrun_generation = Some(active_gen);
+                            self.flags.underrun_events.fetch_add(1, Ordering::Relaxed);
+                        }
                         // Underrun never advances played_frames.
                         self.flags.underrun_count.fetch_add(1, Ordering::Relaxed);
                     }
@@ -654,5 +665,13 @@ mod tests {
         cb.fill_f32(&mut empty_buf, 2);
         assert_eq!(flags.played_frames.load(Ordering::Relaxed), 80);
         assert_eq!(flags.underrun_count.load(Ordering::Relaxed), 32);
+        cb.fill_f32(&mut empty_buf, 2);
+        assert_eq!(flags.underrun_events.load(Ordering::Relaxed), 1);
+        flags.is_playing.store(false, Ordering::Release);
+        cb.fill_f32(&mut empty_buf, 2);
+        flags.is_playing.store(true, Ordering::Release);
+        cb.fill_f32(&mut empty_buf, 2);
+        assert_eq!(flags.underrun_events.load(Ordering::Relaxed), 2);
+        assert_eq!(flags.underrun_count.load(Ordering::Relaxed) * 1000 / 48000, 2);
     }
 }

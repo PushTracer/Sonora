@@ -43,19 +43,7 @@ function formatSec(sec: number): string {
   return `${m}:${r.toString().padStart(2, "0")}`;
 }
 
-function parseTimeMs(input: string): number | null {
-  const trimmed = input.trim();
-  if (!trimmed) return null;
-  const parts = trimmed.split(":");
-  if (parts.length > 3) return null;
-  const nums = parts.map((p) => Number(p));
-  if (nums.some((n) => !Number.isFinite(n) || n < 0)) return null;
-  let seconds = 0;
-  if (nums.length === 1) seconds = nums[0];
-  else if (nums.length === 2) seconds = nums[0] * 60 + nums[1];
-  else seconds = nums[0] * 3600 + nums[1] * 60 + nums[2];
-  return Math.round(seconds * 1000);
-}
+import { parseTimeMs } from "../lib/timecode";
 
 const MODE_CYCLE: PlayMode[] = ["sequential", "repeat_all", "repeat_one", "shuffle"];
 

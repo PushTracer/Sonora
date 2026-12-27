@@ -9,6 +9,7 @@ const TRAY: &[&str] = &[
     "player_retry",
     "theme_get_active",
     "subscribe_sync_events",
+    "unsubscribe_stream",
     "window_show_main",
     "window_hide_tray_menu",
     "perf_monitor_enabled",

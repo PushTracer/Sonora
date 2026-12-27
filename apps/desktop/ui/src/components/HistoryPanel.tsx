@@ -4,7 +4,7 @@ import { ipcHistoryPage, ipcHistoryDelete, type HistoryPage, type PlayHistoryEnt
 
 const action = "rounded-lg px-2.5 py-1.5 transition hover:bg-white/10 disabled:opacity-35 disabled:cursor-default";
 const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
-const describe = (e: unknown) => e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
+import { errMsg as describe } from "../lib/format";
 
 export function HistoryPanel({ onPlay }: { onPlay: (entry: PlayHistoryEntry) => void }) {
   const [term, setTerm] = useState("");

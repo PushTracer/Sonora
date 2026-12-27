@@ -106,6 +106,8 @@ fn trim_process_working_set(_pid: u32) -> bool {
 }
 
 struct PerfState {
+    tree: Vec<Pid>,
+    refreshed: Option<Instant>,
     system: System,
     self_pid: Pid,
     last_rx_bytes: u64,
@@ -122,16 +124,13 @@ pub struct PerfCollector {
 
 impl PerfCollector {
     pub fn new() -> Self {
-        let mut system = System::new();
+        let system = System::new();
         let self_pid = Pid::from_u32(std::process::id());
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing().with_cpu().with_memory(),
-        );
         let now = Instant::now();
         Self {
             state: Mutex::new(PerfState {
+                tree: vec![self_pid],
+                refreshed: None,
                 system,
                 self_pid,
                 last_rx_bytes: total_net_rx_bytes(),
@@ -169,9 +168,11 @@ impl PerfCollector {
                     codec_label: snap.quality.as_ref().map(|q| q.codec_label.clone()),
                     sample_rate: snap.quality.as_ref().map(|q| q.sample_rate),
                     underrun_count,
+                    underrun_ms: audio.underrun_ms(),
                 };
             };
 
+            if st.refreshed.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(30)) {
             st.system.refresh_processes_specifics(
                 ProcessesToUpdate::All,
                 true,
@@ -198,6 +199,16 @@ impl PerfCollector {
                 }
             }
 
+            st.tree = tree_pids.into_iter().collect();
+            st.refreshed = Some(now);
+            } else {
+                let PerfState { system, tree, .. } = &mut *st;
+                system.refresh_processes_specifics(
+                    ProcessesToUpdate::Some(tree), true,
+                    ProcessRefreshKind::nothing().with_cpu().with_memory(),
+                );
+            }
+
             let core_count = std::thread::available_parallelism()
                 .map(|n| n.get() as f32)
                 .unwrap_or(1.0)
@@ -208,7 +219,7 @@ impl PerfCollector {
             let mut mem_total = 0_u64;
             let mut mem_core = 0_u64;
 
-            for pid in tree_pids {
+            for &pid in &st.tree {
                 if let Some(proc_info) = st.system.process(pid) {
                     let c = proc_info.cpu_usage();
                     let m = query_private_working_set_bytes(pid.as_u32())
@@ -233,7 +244,7 @@ impl PerfCollector {
             st.last_sample_at = now;
 
             if now.duration_since(st.last_cache_refresh) >= Duration::from_secs(2) {
-                if let Ok(stats) = cache.get_stats() {
+                if let Ok(stats) = cache.monitor_stats() {
                     st.cached_stats = stats;
                 }
                 st.last_cache_refresh = now;
@@ -261,6 +272,7 @@ impl PerfCollector {
             codec_label: snap.quality.as_ref().map(|q| q.codec_label.clone()),
             sample_rate: snap.quality.as_ref().map(|q| q.sample_rate),
             underrun_count,
+            underrun_ms: audio.underrun_ms(),
         }
     }
 

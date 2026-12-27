@@ -1267,39 +1267,7 @@ pub async fn player_probe_quality(
     Ok(stream.quality)
 }
 
-#[tauri::command]
-pub async fn play_history_list(
-    window: tauri::WebviewWindow,
-    state: State<'_, AppState>,
-    limit: Option<i64>,
-) -> Result<Vec<PlayHistoryEntry>, SonoraError> {
-    require_main(&window)?;
-    state.db.list_play_history(limit.unwrap_or(50).clamp(1, 500)).await
-}
-
-#[tauri::command]
-pub async fn history_page(
-    window: tauri::WebviewWindow,
-    state: State<'_, AppState>,
-    search: String,
-    page: i64,
-    through_id: Option<i64>,
-) -> Result<sonora_store::db::history::HistoryPage, SonoraError> {
-    require_main(&window)?;
-    state.db.history_page(&search, page, through_id).await
-}
-
-#[tauri::command]
-pub async fn history_delete(
-    window: tauri::WebviewWindow,
-    state: State<'_, AppState>,
-    ids: Vec<i64>,
-    all: bool,
-    through_id: i64,
-) -> Result<u64, SonoraError> {
-    require_main(&window)?;
-    state.db.delete_history(&ids, all, through_id).await
-}
+pub mod history;
 
 // ---- Search / Video ----
 
@@ -1754,7 +1722,7 @@ pub async fn cache_clear(
 
 #[tauri::command]
 pub async fn ui_set_visibility(state: State<'_, AppState>, visible: bool) -> Result<(), SonoraError> {
-    state.audio.set_spectrum_subscribed(visible);
+    state.audio.set_ui_visible(visible);
     if !visible {
         let perf = state.perf.clone();
         tauri::async_runtime::spawn(async move {
@@ -1776,7 +1744,7 @@ pub fn window_show_main(app: AppHandle) {
         let _ = main_win.show();
         let _ = main_win.unminimize();
         let _ = main_win.set_focus();
-        app.state::<AppState>().audio.set_spectrum_subscribed(true);
+        app.state::<AppState>().audio.set_ui_visible(true);
     }
 }
 
@@ -1798,7 +1766,10 @@ pub async fn app_quit(app: AppHandle) {
 }
 
 #[tauri::command]
-pub async fn perf_get_metrics(state: State<'_, AppState>) -> Result<PerfMetrics, SonoraError> {
+pub async fn perf_get_metrics(window: tauri::WebviewWindow, state: State<'_, AppState>) -> Result<PerfMetrics, SonoraError> {
+    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
+        return Err(SonoraError::Cancelled);
+    }
     Ok(state.perf.sample(&state.audio, &state.cache).await)
 }
 

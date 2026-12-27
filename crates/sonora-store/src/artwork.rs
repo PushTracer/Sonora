@@ -32,6 +32,7 @@ pub struct ArtworkService {
     http: reqwest::Client,
     cache: CacheManager,
     hot: Cache<String, Vec<u8>>,
+    downloads: Cache<String, std::sync::Arc<tokio::sync::Mutex<()>>>,
 }
 
 impl ArtworkService {
@@ -55,7 +56,8 @@ impl ArtworkService {
             .time_to_live(Duration::from_secs(600))
             .build();
 
-        Ok(Self { http, cache, hot })
+        let downloads = Cache::builder().max_capacity(512).build();
+        Ok(Self { http, cache, hot, downloads })
     }
 
     pub fn read_cached_cover_sync(&self, hash: &str, size: CoverSize) -> Option<Vec<u8>> {
@@ -119,6 +121,13 @@ impl ArtworkService {
             return Ok((hash, bytes, None));
         }
 
+        // A single fetch writes both thumbnail sizes. Concurrent windows and
+        // SMTC requests for this hash wait for that write and reuse the result.
+        let lock = self.downloads.get_with(hash.clone(), async { Default::default() }).await;
+        let _guard = lock.lock().await;
+        if let Some(bytes) = self.hot.get(&mem_key).await {
+            return Ok((hash, bytes, None));
+        }
         let target_path = self.cache.cover_path(&hash, size);
         if let Ok(bytes) = tokio::fs::read(&target_path).await {
             self.hot.insert(mem_key, bytes.clone()).await;
@@ -155,6 +164,8 @@ impl ArtworkService {
 
                 write_atomic(&cache.cover_path(&hash_clone, CoverSize::Thumb256), &b256)?;
                 write_atomic(&cache.cover_path(&hash_clone, CoverSize::Large800), &b800)?;
+                cache.track_file(cache.cover_path(&hash_clone, CoverSize::Thumb256));
+                cache.track_file(cache.cover_path(&hash_clone, CoverSize::Large800));
                 Ok((b256, b800, palette))
             })
             .await

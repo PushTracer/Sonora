@@ -73,15 +73,23 @@ export function PerfMonitorApp() {
       .catch(() => {});
 
     let active = true;
+    let timer: number | undefined;
+    let pending = false;
     const poll = async () => {
+      window.clearTimeout(timer);
+      if (document.hidden || pending || !active) return;
+      pending = true;
       try {
         const m = await ipcPerfGetMetrics();
-        if (!active) return;
+        if (!active || document.hidden) return;
         setMetrics(m);
         setCpuHist((prev) => [...prev.slice(1), m.cpu_total_percent]);
         setNetHist((prev) => [...prev.slice(1), m.net_rx_bytes_per_sec]);
       } catch {
         // ignore transient error
+      } finally {
+        pending = false;
+        if (active && !document.hidden) timer = window.setTimeout(poll, 1000);
       }
     };
     const onStorage = (e: StorageEvent) => {
@@ -89,10 +97,11 @@ export function PerfMonitorApp() {
     };
     window.addEventListener("storage", onStorage);
     void poll();
-    const timer = window.setInterval(() => void poll(), 1000);
+    document.addEventListener("visibilitychange", poll);
     return () => {
       active = false;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", poll);
       window.removeEventListener("storage", onStorage);
     };
   }, []);
@@ -247,7 +256,7 @@ export function PerfMonitorApp() {
             {metrics?.codec_label ?? "空闲"}
             {metrics?.sample_rate ? ` · ${(metrics.sample_rate / 1000).toFixed(1)}kHz` : ""}
           </span>
-          <span className="shrink-0">欠载 {metrics?.underrun_count ?? 0}</span>
+          <span className="shrink-0">欠载 {metrics?.underrun_count ?? 0} / {metrics?.underrun_ms ?? 0} ms</span>
         </div>
 
         <svg

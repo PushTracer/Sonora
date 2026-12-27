@@ -64,8 +64,7 @@ export function TrayMenuApp() {
     hydrateCachedTheme();
     refreshState();
 
-    let stopSync: (() => void) | undefined;
-    void startSyncEventStream((evt) => {
+    const stopSync = startSyncEventStream((evt) => {
       if (evt.kind === "playback_changed") {
         setSnap(evt.snapshot);
       } else if (evt.kind === "device_status_changed") {
@@ -73,8 +72,6 @@ export function TrayMenuApp() {
       } else if (evt.kind === "theme_changed") {
         applyThemeToDocument(evt.theme, false);
       }
-    }).then((fn) => {
-      stopSync = fn;
     });
 
     const onKey = (e: KeyboardEvent) => {

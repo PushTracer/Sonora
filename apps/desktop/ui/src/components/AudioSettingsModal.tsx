@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ExternalLink,
@@ -109,7 +109,7 @@ export function AudioSettingsModal() {
   const [skipOnErrorBusy, setSkipOnErrorBusy] = useState(false);
   const [loudnessBusy, setLoudnessBusy] = useState(false);
 
-  const refreshDevices = async () => {
+  const refreshDevices = useCallback(async () => {
     try {
       const [list, st] = await Promise.all([
         ipcPlayerListOutputDevices(),
@@ -123,7 +123,7 @@ export function AudioSettingsModal() {
     } catch {
       // ignore in browser preview
     }
-  };
+  }, [setStoreDeviceStatus]);
 
   useEffect(() => {
     if (!open) return;
@@ -134,7 +134,7 @@ export function AudioSettingsModal() {
       setSettings(s);
       setCache(c);
     });
-  }, [open, hydrateUpdate]);
+  }, [open, hydrateUpdate, refreshDevices]);
 
   useEffect(() => {
     if (storeDeviceStatus) {

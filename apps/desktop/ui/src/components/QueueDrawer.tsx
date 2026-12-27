@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowDown,
@@ -36,6 +37,19 @@ export function QueueDrawer() {
 
   const [dragFromIdx, setDragFromIdx] = useState<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const rows = useVirtualizer({
+    count: queue.items.length,
+    enabled: open,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 52,
+    overscan: 8,
+  });
+  useEffect(() => {
+    if (open && queue.current_index != null) {
+      rows.scrollToIndex(queue.current_index, { align: "auto" });
+    }
+  }, [open, queue.current_index, rows]);
 
   const handleMove = (fromIndex: number, toIndex: number) => {
     if (
@@ -102,11 +116,13 @@ export function QueueDrawer() {
             </div>
           </div>
 
-          <div className="flex-1 space-y-1 overflow-y-auto pr-1">
+          <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto pr-1">
             {queue.items.length === 0 ? (
               <div className="py-12 text-center text-xs text-white/40">队列为空</div>
             ) : (
-              queue.items.map((item, idx) => {
+              <div className="relative" style={{ height: rows.getTotalSize() }}>
+              {rows.getVirtualItems().map(({ index: idx, start }) => {
+                const item = queue.items[idx];
                 const active = queue.current_index === idx;
                 const isDragging = dragFromIdx === idx;
                 const isDragOver = dragOverIdx === idx && dragFromIdx !== null && dragFromIdx !== idx;
@@ -114,6 +130,7 @@ export function QueueDrawer() {
                 return (
                   <div
                     key={`${item.bvid}-${item.cid}-${idx}`}
+                    style={{ position: "absolute", top: start, height: 48 }}
                     draggable
                     onDragStart={(e) => {
                       setDragFromIdx(idx);
@@ -218,7 +235,8 @@ export function QueueDrawer() {
                     </div>
                   </div>
                 );
-              })
+              })}
+              </div>
             )}
           </div>
         </motion.aside>

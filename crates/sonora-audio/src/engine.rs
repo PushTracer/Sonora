@@ -273,6 +273,7 @@ fn first_clip_start_ms(track: &PlayableTrack, dur_ms: u64, bypass: bool) -> u64 
 
 #[derive(Clone)]
 pub struct AudioEngine {
+    ui_visible: Arc<AtomicBool>,
     protected_cache_keys: Arc<Mutex<HashMap<String, usize>>>,
     transport: Arc<tokio::sync::Notify>,
     cmd_tx: mpsc::UnboundedSender<AudioCommand>,
@@ -286,6 +287,7 @@ pub struct AudioEngine {
     buffered_ms: Arc<AtomicU64>,
     duration_ms: Arc<AtomicU64>,
     underrun_count: Arc<AtomicU64>,
+    underrun_ms: Arc<AtomicU64>,
     state_code: Arc<AtomicU8>,
     spectrum_subscribed: Arc<AtomicBool>,
     spectrum: Arc<Mutex<[f32; FFT_BAND_COUNT]>>,
@@ -360,9 +362,11 @@ impl AudioEngine {
         let position_ms = Arc::new(AtomicU64::new(0));
         let buffered_ms = Arc::new(AtomicU64::new(0));
         let duration_ms = Arc::new(AtomicU64::new(0));
+        let underrun_ms = Arc::new(AtomicU64::new(0));
         let underrun_count = Arc::new(AtomicU64::new(0));
         let state_code = Arc::new(AtomicU8::new(PlaybackState::Idle.to_u8()));
-        let spectrum_subscribed = Arc::new(AtomicBool::new(true));
+        let spectrum_subscribed = Arc::new(AtomicBool::new(false));
+        let ui_visible = Arc::new(AtomicBool::new(true));
         let spectrum = Arc::new(Mutex::new([0.0f32; FFT_BAND_COUNT]));
 
         let http_client = reqwest::Client::builder()
@@ -373,6 +377,7 @@ impl AudioEngine {
 
         let transport = Arc::new(tokio::sync::Notify::new());
         let engine = Self {
+            ui_visible: ui_visible.clone(),
             protected_cache_keys: Arc::new(Mutex::new(HashMap::new())),
             transport: transport.clone(),
             cmd_tx,
@@ -386,12 +391,14 @@ impl AudioEngine {
             buffered_ms: buffered_ms.clone(),
             duration_ms: duration_ms.clone(),
             underrun_count: underrun_count.clone(),
+            underrun_ms: underrun_ms.clone(),
             state_code: state_code.clone(),
             spectrum_subscribed: spectrum_subscribed.clone(),
             spectrum: spectrum.clone(),
         };
 
         let shared = WorkerShared {
+            ui_visible,
             transport,
             audio_cache_dir,
             cache_index,
@@ -410,6 +417,7 @@ impl AudioEngine {
             buffered_ms,
             duration_ms,
             underrun_count,
+            underrun_ms,
             state_code,
             spectrum_subscribed,
             spectrum,
@@ -428,6 +436,7 @@ impl AudioEngine {
         let (cmd_tx, _) = mpsc::unbounded_channel();
         let (events_tx, _) = broadcast::channel(16);
         Self {
+            ui_visible: Arc::new(AtomicBool::new(true)),
             protected_cache_keys: Arc::new(Mutex::new(HashMap::new())),
             transport: Arc::new(tokio::sync::Notify::new()),
             cmd_tx,
@@ -441,6 +450,7 @@ impl AudioEngine {
             buffered_ms: Arc::new(AtomicU64::new(0)),
             duration_ms: Arc::new(AtomicU64::new(0)),
             underrun_count: Arc::new(AtomicU64::new(0)),
+            underrun_ms: Arc::new(AtomicU64::new(0)),
             state_code: Arc::new(AtomicU8::new(PlaybackState::Idle.to_u8())),
             spectrum_subscribed: Arc::new(AtomicBool::new(false)),
             spectrum: Arc::new(Mutex::new([0.0; FFT_BAND_COUNT])),
@@ -508,6 +518,8 @@ impl AudioEngine {
     }
 
     #[inline]
+    pub fn underrun_ms(&self) -> u64 { self.underrun_ms.load(Ordering::Relaxed) }
+
     pub fn underrun_count(&self) -> u64 {
         self.underrun_count.load(Ordering::Relaxed)
     }
@@ -516,6 +528,14 @@ impl AudioEngine {
     #[inline]
     pub fn latest_spectrum(&self) -> [f32; FFT_BAND_COUNT] {
         self.spectrum.lock().map(|g| *g).unwrap_or([0.0; FFT_BAND_COUNT])
+    }
+
+    pub fn set_ui_visible(&self, visible: bool) {
+        self.ui_visible.store(visible, Ordering::Release);
+    }
+
+    pub fn is_ui_visible(&self) -> bool {
+        self.ui_visible.load(Ordering::Acquire)
     }
 
     pub fn set_spectrum_subscribed(&self, subscribed: bool) {
@@ -528,7 +548,7 @@ impl AudioEngine {
     }
 
     pub fn is_spectrum_subscribed(&self) -> bool {
-        self.spectrum_subscribed.load(Ordering::Relaxed)
+        self.is_ui_visible() && self.spectrum_subscribed.load(Ordering::Relaxed)
     }
 
     pub async fn send_command(&self, cmd: AudioCommand) -> Result<(), SonoraError> {
@@ -551,6 +571,7 @@ impl AudioEngine {
 }
 
 struct WorkerShared {
+    ui_visible: Arc<AtomicBool>,
     transport: Arc<tokio::sync::Notify>,
     audio_cache_dir: PathBuf,
     cache_index: Option<Arc<dyn AudioCacheIndex>>,
@@ -569,6 +590,7 @@ struct WorkerShared {
     buffered_ms: Arc<AtomicU64>,
     duration_ms: Arc<AtomicU64>,
     underrun_count: Arc<AtomicU64>,
+    underrun_ms: Arc<AtomicU64>,
     state_code: Arc<AtomicU8>,
     spectrum_subscribed: Arc<AtomicBool>,
     spectrum: Arc<Mutex<[f32; FFT_BAND_COUNT]>>,
@@ -662,181 +684,7 @@ struct PrepareContext {
     loudness_mode: LoudnessMode,
 }
 
-impl PrepareContext {
-    fn prepare(
-        &self,
-        mut track: PlayableTrack,
-        pref: AudioQualityPref,
-        ignore_existing_cache: bool,
-        cancel: CancellationToken,
-    ) -> Result<PreparedTrack, SonoraError> {
-        let check_cancel = || -> Result<(), SonoraError> {
-            if cancel.is_cancelled() {
-                Err(SonoraError::Audio("load cancelled".into()))
-            } else {
-                Ok(())
-            }
-        };
-
-        check_cancel()?;
-        if track.cid <= 0 {
-            let resolved_cid = self
-                .rt
-                .block_on(self.resolver.resolve_cid(track.bvid.clone(), track.cid))?;
-            if resolved_cid > 0 {
-                track.cid = resolved_cid;
-            }
-        }
-
-        check_cancel()?;
-        if let Ok(Some(segs)) = self
-            .rt
-            .block_on(self.resolver.load_clip(track.bvid.clone(), track.cid))
-        {
-            track.clip_segments = normalize_clip_segments(segs);
-        } else if !track.clip_segments.is_empty() {
-            track.clip_segments = normalize_clip_segments(track.clip_segments);
-        }
-
-        check_cancel()?;
-        let track_key = format!("{}:{}", track.bvid, track.cid);
-        let album_key = track.bvid.clone();
-        let cached_loudness = self
-            .rt
-            .block_on(self.resolver.load_loudness(
-                track_key,
-                album_key,
-                self.loudness_mode,
-            ))
-            .ok()
-            .flatten();
-
-        let tiers = quality_downgrade_chain(pref);
-        let mut tried_codecs: Vec<u32> = Vec::new();
-        let mut last_err: Option<SonoraError> = None;
-
-        for (tier_idx, tier_pref) in tiers.into_iter().enumerate() {
-            check_cancel()?;
-            let stream = match self
-                .rt
-                .block_on(self.resolver.resolve(track.bvid.clone(), track.cid, tier_pref))
-            {
-                Ok(s) => s,
-                Err(e) => {
-                    let kind = e.playback_error_kind();
-                    if matches!(
-                        kind,
-                        PlaybackErrorKind::Cancelled
-                            | PlaybackErrorKind::AuthExpired
-                            | PlaybackErrorKind::NetworkOffline
-                    ) {
-                        return Err(e);
-                    }
-                    warn!(
-                        "stream resolve failed for {} tier {:?} ({:?}): {e}; trying lower quality",
-                        track.bvid, tier_pref, kind
-                    );
-                    last_err = Some(e);
-                    continue;
-                }
-            };
-
-            if tried_codecs.contains(&stream.quality.codec_id) {
-                continue;
-            }
-
-            check_cancel()?;
-            let resolver_cb = self.resolver.clone();
-            let bvid_cb = track.bvid.clone();
-            let cid_cb = track.cid;
-            let refresh_urls: UrlRefreshCallback = Arc::new(move || {
-                let r = resolver_cb.clone();
-                let b = bvid_cb.clone();
-                Box::pin(async move {
-                    let res = r.resolve(b, cid_cb, tier_pref).await?;
-                    Ok(res.urls)
-                })
-            });
-
-            let cache_key = format!("{}_{}_{}", track.bvid, track.cid, stream.quality.codec_id);
-            let open_res = ChunkedHttpSource::open(
-                self.rt.clone(),
-                ChunkedHttpSourceConfig {
-                    cache_key: cache_key.clone(),
-                    cache_dir: self.cache_dir.clone(),
-                    urls: stream.urls,
-                    refresh_urls: Some(refresh_urls),
-                    http_client: Some(self.http_client.clone()),
-                    cache_index: self.cache_index.clone(),
-                    cache_limit_bytes: self.cache_limit_bytes,
-                    protected_keys: Some(self.protected_keys.clone()),
-                    cancel_token: Some(cancel.clone()),
-                    ignore_existing_cache,
-                    retry_base_delay_ms: 150,
-                },
-            )
-            .and_then(|mut source| {
-                check_cancel()?;
-                source.bind_transport(self.worker_id, self.transport.clone());
-                let buffered_bytes = source.buffered_bytes_handle();
-                let seekable = source.seekable_handle();
-                let total_bytes = source.total_len();
-                let decoder = SymphoniaDecoder::open_with_seekable_flag(
-                    Box::new(source),
-                    Some("m4s"),
-                    Some(seekable),
-                )?;
-                Ok((decoder, buffered_bytes, total_bytes))
-            });
-
-            match open_res {
-                Ok((decoder, buffered_bytes, total_bytes)) => {
-                    check_cancel()?;
-                    let mut quality = stream.quality;
-                    quality.sample_rate = decoder.sample_rate();
-                    if decoder.bit_depth().is_some() {
-                        quality.bit_depth = decoder.bit_depth();
-                    }
-                    if tier_idx > 0 {
-                        quality.is_fallback = true;
-                    }
-                    return Ok(PreparedTrack {
-                        track,
-                        decoder: Box::new(decoder),
-                        quality,
-                        quality_pref: pref,
-                        stream_duration_ms: stream.duration_ms,
-                        buffered_bytes,
-                        total_bytes,
-                        cached_loudness,
-                        cancel_token: cancel,
-                    });
-                }
-                Err(e) => {
-                    let kind = e.playback_error_kind();
-                    if kind == PlaybackErrorKind::Cancelled {
-                        return Err(e);
-                    }
-                    tried_codecs.push(stream.quality.codec_id);
-                    if kind == PlaybackErrorKind::DecodeCorrupted {
-                        if let Some(ref idx) = self.cache_index {
-                            let _ = self.rt.block_on(idx.delete_entry(&cache_key));
-                        }
-                    }
-                    warn!(
-                        "audio stream open/probe failed for {} codec {} ({:?}): {e}; attempting quality downgrade",
-                        track.bvid, stream.quality.codec_id, kind
-                    );
-                    last_err = Some(e);
-                }
-            }
-        }
-
-        Err(last_err.unwrap_or_else(|| {
-            SonoraError::NotFound("no playable audio quality available".into())
-        }))
-    }
-}
+mod prepare;
 
 fn unix_now_secs() -> i64 {
     SystemTime::now()
@@ -2628,7 +2476,9 @@ fn decode_worker_loop(
             if let Some(flags) = st.output.as_ref().map(|o| o.flags.clone()) {
                 shared
                     .underrun_count
-                    .store(flags.underrun_count.load(Ordering::Relaxed), Ordering::Relaxed);
+                    .store(flags.underrun_events.load(Ordering::Relaxed), Ordering::Relaxed);
+                let missed = flags.underrun_count.load(Ordering::Relaxed);
+                shared.underrun_ms.store(missed.saturating_mul(1000) / u64::from(out_sr.max(1)), Ordering::Relaxed);
                 let played = flags.played_frames.load(Ordering::Relaxed);
                 if last_progress.0 != st.current_gen || last_progress.1 != played {
                     last_progress = (st.current_gen, played, Instant::now());
@@ -2946,7 +2796,7 @@ fn decode_worker_loop(
                             );
                             if !mixed_buf.is_empty() {
                                 st.master_dsp.process_master(&mut mixed_buf);
-                                if shared.spectrum_subscribed.load(Ordering::Relaxed) {
+                                if shared.ui_visible.load(Ordering::Relaxed) && shared.spectrum_subscribed.load(Ordering::Relaxed) {
                                     let bands = st.fft.push_stereo(&mixed_buf);
                                     if let Ok(mut g) = shared.spectrum.lock() {
                                         *g = bands;
@@ -2968,7 +2818,7 @@ fn decode_worker_loop(
                                     }
                                     d.process_track(&raw_buf, &mut processed_buf);
                                     st.master_dsp.process_master(&mut processed_buf);
-                                    if shared.spectrum_subscribed.load(Ordering::Relaxed)
+                                    if shared.ui_visible.load(Ordering::Relaxed) && shared.spectrum_subscribed.load(Ordering::Relaxed)
                                         && !processed_buf.is_empty()
                                     {
                                         let bands = st.fft.push_stereo(&processed_buf);
@@ -3095,6 +2945,70 @@ fn decode_worker_loop(
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    #[ignore = "release microbenchmark: local HTTP and simulated device"]
+    fn f04_first_sample() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let url = rt.block_on(spawn_static_audio_server(crate::decoder::make_test_flac_stream(3, 1)));
+        let dir = std::env::temp_dir().join(format!("sonora_first_{}",std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let context = PrepareContext {
+            worker_id: thread::current().id(), transport: Arc::default(),
+            cache_dir: dir.clone(), cache_index: Some(Arc::new(crate::source::tests::MemCacheIndex::new())),
+            cache_limit_bytes: 50000000, protected_keys: Arc::default(),
+            resolver: Arc::new(ScenarioResolver { good_url: url, corrupt_url: String::new(), fail_bvid_once: Arc::default() }),
+            http_client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            rt: rt.handle().clone(), loudness_mode: LoudnessMode::Track,
+        };
+        let mut factory = MockAudioOutputFactory::new(vec![AudioDeviceInfo {
+            id: "test".into(), name: "test".into(), is_default: true,
+            sample_rate: Some(44_100), channels: Some(2),
+        }]);
+        factory.realtime = true;
+        let mut output = factory.open(None).unwrap();
+        for cid in 1..=20 {
+            for mode in ["cold", "disk", "prewarm"] {
+                let begin = Instant::now();
+                let mut track = context.prepare(mk_track("BV1_BENCH", cid), AudioQualityPref::HighAac, false, CancellationToken::new()).unwrap();
+                let ready = Instant::now();
+                let mut pcm = Vec::new();
+                track.decoder.decode_stereo_f32(&mut pcm).unwrap();
+                let sample = pcm.chunks_exact(2).find(|v| v[0] != 0.0).unwrap();
+                let decoded = Instant::now();
+                let prev = output.flags.played_frames.load(Ordering::Acquire);
+                output.producer.push(TaggedStereoFrame {l:sample[0],r:sample[1],generation:1}).unwrap();
+                output.flags.is_playing.store(true, Ordering::Release);
+                while prev == output.flags.played_frames.load(Ordering::Acquire) {
+                    assert!(decoded.elapsed() < Duration::from_secs(1));
+                    thread::sleep(Duration::from_micros(100));
+                }
+                output.flags.is_playing.store(false, Ordering::Release);
+                let end = Instant::now();
+                let start = if mode == "prewarm" { ready } else { begin };
+                eprintln!("{} {} {} {mode}", (decoded-ready).as_micros(), (end-decoded).as_micros(), (end-start).as_micros());
+            }
+        }
+        drop(output);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn f04_large_queue_reorders_keep_identity() {
+        let mut queue = PlaybackQueue::default();
+        queue.replace((0..10_000).map(|id| mk_track("BV1_TEST", id)).collect(), 0);
+        let mut timings = Vec::new();
+        for _ in 0..20 {
+            let start = Instant::now();
+            assert!(queue.move_item(0, 9999));
+            let current = queue.jump_to_item(9999).unwrap();
+            timings.push(start.elapsed().as_micros());
+            assert_eq!(current.cid, 0);
+            assert!(queue.move_item(9999, 0));
+        }
+        timings.sort_unstable();
+        eprintln!("10k move+jump us median={} p95={}", timings[9], timings[18]);
+    }
 
     fn mk_track(bvid: &str, cid: i64) -> PlayableTrack {
         PlayableTrack {
@@ -4033,6 +3947,70 @@ mod tests {
     #[ignore = "real-time 4:30 local FLAC playback, no external network or hardware"]
     async fn realtime_long_playback_with_prewarm_and_following_track() {
         run_prewarm_sequence(true).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "two-hour real-time local playback soak with simulated 44.1kHz output"]
+    async fn f04_two_hour_playback_soak() {
+        const N: i64 = 27;
+        let url = spawn_static_audio_server(crate::decoder::make_test_flac_stream(2908, 8)).await;
+        let resolver = Arc::new(ScenarioResolver {
+            corrupt_url: spawn_static_audio_server(crate::decoder::make_test_flac_bytes(16)).await,
+            good_url: url,
+            fail_bvid_once: Arc::new(Mutex::new(HashSet::new())),
+        });
+        let mut output = MockAudioOutputFactory::new(vec![AudioDeviceInfo {
+            id: "clock".into(), name: "clock".into(), is_default: true,
+            sample_rate: Some(44_100), channels: Some(2),
+        }]);
+        output.realtime = true;
+        let dir = std::env::temp_dir().join(format!("sonora_soak_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = AudioEngine::new_with_backends(dir.clone(), None, Arc::new(output), resolver,
+            AppSettings::default(), tokio::runtime::Handle::current());
+        let mut events = engine.subscribe_events();
+        let mut tracks: Vec<_> = (1..=N).map(|cid| mk_track("BV1_SOAK", cid)).collect();
+        tracks.push(mk_track("BV1_END", N + 1));
+        let start = Instant::now();
+        engine.send_command(AudioCommand::PlayQueue {
+            tracks, start_index: 0, quality_pref: AudioQualityPref::HighAac,
+        }).await.unwrap();
+        let mut last = 0;
+        let mut progress = Instant::now();
+        let mut current = 0;
+        let mut report = 0;
+        loop {
+            if let Ok(Ok(EngineEvent::SnapshotChanged(s))) =
+                tokio::time::timeout(Duration::from_millis(100), events.recv()).await {
+                assert_ne!(s.state, PlaybackState::Error, "{:?}", s.error_message);
+                if s.state == PlaybackState::Playing {
+                    let cid = s.current_track.as_ref().unwrap().cid;
+                    if cid != current {
+                        assert_eq!(cid, current + 1);
+                        if current > 0 { assert!(last >= 269_000, "early end {current}: {last}"); }
+                        current = cid;
+                        last = 0;
+                        if cid > N { break; }
+                    }
+                }
+            }
+            let pos = engine.live_tick().0;
+            if pos > last { last = pos; progress = Instant::now(); }
+            assert!(progress.elapsed() < Duration::from_secs(5), "stalled {current} at {last}");
+            if start.elapsed().as_secs() >= report {
+                let space: u64 = std::fs::read_dir(&dir).unwrap().flatten()
+                    .filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
+                eprintln!("soak elapsed={} track={current} pos={last} cache={space} subscriptions={} protected={}",
+                    start.elapsed().as_secs(), engine.events_tx.receiver_count(), engine.protected_cache_keys().unwrap().len());
+                report += 60;
+            }
+        }
+        assert!(start.elapsed().as_secs() >= 7200);
+        eprintln!("soak completed {N} tracks in {:?}", start.elapsed());
+        engine.send_command(AudioCommand::Stop).await.unwrap();
+        drop(engine);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     async fn run_prewarm_sequence(realtime: bool) {

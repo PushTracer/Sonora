@@ -16,26 +16,8 @@ import { LyricsStage, SpectrumCanvas } from "./LyricsStage";
 import { MeshBackdrop } from "./MeshBackdrop";
 import { QualityBadge } from "./QualityBadge";
 
-function fmtSec(sec: number): string {
-  const s = Math.max(0, Math.floor(sec));
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${m}:${r.toString().padStart(2, "0")}`;
-}
-
-function parseTimeMs(input: string): number | null {
-  const trimmed = input.trim();
-  if (!trimmed) return null;
-  const parts = trimmed.split(":");
-  if (parts.length > 3) return null;
-  const nums = parts.map((p) => Number(p));
-  if (nums.some((n) => !Number.isFinite(n) || n < 0)) return null;
-  let seconds = 0;
-  if (nums.length === 1) seconds = nums[0];
-  else if (nums.length === 2) seconds = nums[0] * 60 + nums[1];
-  else seconds = nums[0] * 3600 + nums[1] * 60 + nums[2];
-  return Math.round(seconds * 1000);
-}
+import { fmtDur as fmtSec } from "../lib/format";
+import { parseTimeMs } from "../lib/timecode";
 
 /**
  * Fullscreen Apple Music-style Now Playing Stage with WebGL2 MeshBackdrop,
