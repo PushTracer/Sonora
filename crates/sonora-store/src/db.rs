@@ -4072,7 +4072,7 @@ impl Database {
 
         // Load P1 cid lookup per bvid so (bvid, cid=0) and (bvid, first_cid) only group when clips match.
         let part_rows = sqlx::query(
-            "SELECT bvid, cid, page_num FROM track_parts ORDER BY bvid ASC, page_num ASC, cid ASC",
+            "SELECT bvid, cid FROM track_parts WHERE page_num = 1 ORDER BY bvid, cid",
         )
         .fetch_all(&self.pool)
         .await
@@ -4264,7 +4264,7 @@ impl Database {
 
         // Load P1 cid and effective clips for keep_orig.bvid inside the transaction.
         let first_cid: Option<i64> = sqlx::query_scalar(
-            "SELECT cid FROM track_parts WHERE bvid = ?1 ORDER BY page_num ASC, cid ASC LIMIT 1",
+            "SELECT cid FROM track_parts WHERE bvid = ?1 AND page_num = 1 ORDER BY cid LIMIT 1",
         )
         .bind(&keep_orig.bvid)
         .fetch_optional(&mut *tx)
@@ -8939,6 +8939,106 @@ mod tests {
         assert_eq!(migrated_draft.offset_ms, 500);
         let migrated_revs = db.list_lyrics_revisions("BV1ALIVE0002:222").await.unwrap();
         assert_eq!(migrated_revs.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn l07_metadata_tags_smart_playlist_merge_and_restore() {
+        let db = Database::open_in_memory().await.unwrap();
+        let pid = "l07";
+        db.create_local_playlist(pid, "Mix", "", 1).await.unwrap();
+        let item = |id: &str, cid: i64, segment_id: Option<String>| LocalPlaylistItem {
+            item_id: id.into(),
+            playlist_id: pid.into(),
+            bvid: "BV1TEST12345".into(),
+            cid,
+            segment_id,
+            custom_title: None,
+            custom_artist: None,
+            custom_album: None,
+            custom_cover_hash: None,
+            tags: vec![],
+            position: 0,
+            added_at: 1,
+        };
+        let rows = [
+            item("keep", 11, None),
+            item("copy", 11, None),
+            item("part", 22, None),
+            item("segment", 11, Some("solo".into())),
+            item("default", 0, None),
+        ];
+        db.append_local_playlist_items_tx(pid, &rows, false, 2).await.unwrap();
+        let patch = PlaylistItemMetadataPatch {
+            custom_title: Some("  Track  ".into()),
+            custom_artist: Some("Artist".into()),
+            custom_album: Some("Album".into()),
+            custom_cover_hash: Some("c_abc".into()),
+            tags: vec!["Mix".into(), "mix".into()],
+        };
+        let edited = db.update_local_playlist_item_full_metadata("copy", &patch, 3).await.unwrap();
+        assert_eq!(edited.tags, ["Mix"]);
+        assert_eq!(edited.custom_title.as_deref(), Some("Track"));
+        db.batch_update_playlist_item_tags(
+            &["copy".into(), "part".into()], &["Night".into()], &["mix".into()], 4,
+        ).await.unwrap();
+        let rules = SmartPlaylistRuleSet {
+            match_mode: SmartPlaylistMatchMode::All,
+            rules: vec![SmartPlaylistRule {
+                field: SmartRuleField::Tag, op: SmartRuleOp::Equals, value: "night".into(),
+            }],
+        };
+        let list = db.create_smart_playlist(
+            "night", "Night", "", &rules, LocalLibrarySortBy::AddedAtDesc, None, 5,
+        ).await.unwrap();
+        assert_eq!(list.matched_count, 2);
+        let groups = db.detect_duplicate_playlist_items(Some(pid)).await.unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].items.len(), 2);
+        for other in ["part", "segment", "default"] {
+            assert!(db.merge_duplicate_playlist_items(
+                pid, "keep", &["copy".into(), other.into()], true, 6,
+            ).await.is_err());
+        }
+        assert_eq!(db.get_local_playlist_items(pid).await.unwrap().len(), 5);
+        let merged = db.merge_duplicate_playlist_items(pid, "keep", &["copy".into()], true, 7)
+            .await.unwrap();
+        assert_eq!(merged.kept_item.custom_artist, patch.custom_artist);
+        assert_eq!(merged.kept_item.custom_album, patch.custom_album);
+        assert_eq!(merged.kept_item.custom_cover_hash, patch.custom_cover_hash);
+        assert_eq!(merged.kept_item.tags, ["Night"]);
+        let removed = db.remove_local_playlist_items_by_ids(pid, &["keep".into(), "part".into()], 8)
+            .await.unwrap();
+        assert!(db.get_smart_playlist_items("night").await.unwrap().is_empty());
+        db.restore_local_playlist_items(pid, &removed, 9).await.unwrap();
+        let restored = db.get_local_playlist_items(pid).await.unwrap();
+        assert_eq!(restored[0].item_id, "keep");
+        assert_eq!(restored[0].custom_cover_hash, patch.custom_cover_hash);
+        assert_eq!(restored[1].item_id, "part");
+        assert_eq!(db.list_smart_playlists().await.unwrap()[0].matched_count, 2);
+
+        let bvid = "BV1TEST12345";
+        db.upsert_track(&Track {
+            bvid: bvid.into(), aid: 1, title: "Source".into(),
+            owner_mid: 2, owner_name: "Original".into(), cover_url: String::new(),
+            cover_hash: None, duration_sec: 120, page_count: 2,
+            is_invalid: false, palette: None, updated_at: 10,
+        }).await.unwrap();
+        let part = |page_num, cid| TrackPart {
+            bvid: bvid.into(), cid, page_num, part_title: "Part".into(), duration_sec: 60,
+        };
+        // A partial parts cache containing only P2 cannot establish the default part.
+        db.replace_track_parts(bvid, &[part(2, 22)]).await.unwrap();
+        assert!(db.detect_duplicate_playlist_items(Some(pid)).await.unwrap().is_empty());
+        assert!(db.merge_duplicate_playlist_items(pid, "part", &["default".into()], true, 11)
+            .await.is_err());
+        db.replace_track_parts(bvid, &[part(1, 11), part(2, 22)]).await.unwrap();
+        assert_eq!(db.detect_duplicate_playlist_items(Some(pid)).await.unwrap().len(), 1);
+        db.save_track_clip(bvid, 11, &[TrackClipSegment { start_ms: 1000, end_ms: 8000 }], 12)
+            .await.unwrap();
+        assert!(db.detect_duplicate_playlist_items(Some(pid)).await.unwrap().is_empty());
+        assert!(db.merge_duplicate_playlist_items(pid, "keep", &["default".into()], true, 13)
+            .await.is_err());
+        assert_eq!(db.get_local_playlist_items(pid).await.unwrap().len(), 4);
     }
 
     #[tokio::test]

@@ -849,7 +849,7 @@ export function sonoraCoverUrl(hash: string | null, size: 256 | 800 = 256): stri
 
 export async function ipcPing(): Promise<PingResponse> {
   if (!isTauriEnv()) {
-    return { status: "browser-preview", version: "0.1.2", engine: "mock" };
+    return { status: "browser-preview", version: "0.1.3", engine: "mock" };
   }
   return invoke<PingResponse>("ping");
 }

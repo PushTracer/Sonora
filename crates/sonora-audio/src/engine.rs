@@ -3105,6 +3105,26 @@ mod tests {
         }
     }
 
+    // Network and resolver scenarios need a consuming output even on headless
+    // Windows runners. Exercise the real decoder, DSP and playback state machine.
+    fn test_engine(cache: PathBuf, resolver: Arc<dyn StreamResolver>) -> AudioEngine {
+        let output = MockAudioOutputFactory::new(vec![AudioDeviceInfo {
+            id: "test-output".into(),
+            name: "test-output".into(),
+            is_default: true,
+            sample_rate: Some(44_100),
+            channels: Some(2),
+        }]);
+        AudioEngine::new_with_backends(
+            cache,
+            None,
+            Arc::new(output),
+            resolver,
+            AppSettings::default(),
+            tokio::runtime::Handle::current(),
+        )
+    }
+
     #[tokio::test]
     async fn a01_rapid_abc_cancels_stale_loads_and_attributes_error_to_final_target() {
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -3112,12 +3132,7 @@ mod tests {
             delay_ms: 80,
             resolved_bvids: log.clone(),
         });
-        let engine = AudioEngine::new(
-            std::env::temp_dir().join("sonora_a01_test"),
-            resolver,
-            AppSettings::default(),
-            tokio::runtime::Handle::current(),
-        );
+        let engine = test_engine(std::env::temp_dir().join("sonora_a01_test"), resolver);
         let mut rx = engine.subscribe_events();
 
         // Rapidly click A -> B -> C (with rapid Seek drags in between).
@@ -3378,12 +3393,7 @@ mod tests {
         });
 
         let cache_dir = std::env::temp_dir().join(format!("sonora_a02_eng_{}", std::process::id()));
-        let engine = AudioEngine::new(
-            cache_dir.clone(),
-            resolver,
-            AppSettings::default(),
-            tokio::runtime::Handle::current(),
-        );
+        let engine = test_engine(cache_dir.clone(), resolver);
         let mut rx = engine.subscribe_events();
 
         // 1. AuthExpired classification
@@ -3637,12 +3647,7 @@ mod tests {
         });
         let cache_dir =
             std::env::temp_dir().join(format!("sonora_a02_midstream_{}", std::process::id()));
-        let engine = AudioEngine::new(
-            cache_dir.clone(),
-            resolver,
-            AppSettings::default(),
-            tokio::runtime::Handle::current(),
-        );
+        let engine = test_engine(cache_dir.clone(), resolver);
         let mut rx = engine.subscribe_events();
 
         // Queue [Track1, Track2]: if Track1 falsely treated mid-stream HTTP 500 as EOF, it would jump to Track2!

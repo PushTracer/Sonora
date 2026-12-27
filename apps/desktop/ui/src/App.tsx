@@ -20,6 +20,7 @@ import {
   Search,
   Sparkles,
   Square,
+  Tag,
   Trash2,
   Wrench,
   X,
@@ -49,6 +50,7 @@ import {
   ipcPlaylistRemoveItem,
   ipcPlaylistRemoveItemsBatch,
   ipcPlaylistRemoveItemsByIds,
+  ipcPlaylistRestoreItems,
   ipcSmartPlaylistDelete,
   ipcSmartPlaylistGetItems,
   ipcSmartPlaylistList,
@@ -66,6 +68,8 @@ import {
   startSpectrumStream,
   startSyncEventStream,
   type LocalPlaylist,
+  type LocalPlaylistItem,
+  type LocalPlaylistTrackView,
   type SmartPlaylist,
   type Track,
   type TrackPart,
@@ -94,6 +98,7 @@ import { Sidebar } from "./components/Sidebar";
 import { ThemeStudioModal } from "./components/ThemeStudioModal";
 import { TrackTable, trackToPlayable } from "./components/TrackTable";
 import { SmartPlaylistModal } from "./components/SmartPlaylistModal";
+import { TrackMetadataModal } from "./components/TrackMetadataModal";
 
 const DEFAULT_LIBRARY_ID = "default_library";
 
@@ -171,6 +176,11 @@ export function App() {
   const [importTab, setImportTab] = useState<ImportModalTab>("favorites");
   const [maintenanceOpen, setMaintenanceOpen] = useState(false);
   const [smartEditor, setSmartEditor] = useState<SmartPlaylist | "new" | null>(null);
+  const [metadataEditor, setMetadataEditor] = useState<
+    { item: LocalPlaylistTrackView } | { ids: string[] } | null
+  >(null);
+  const [removedBatch, setRemovedBatch] = useState<LocalPlaylistItem[]>([]);
+  const [changingBatch, setChangingBatch] = useState(false);
   const librarySeq = useRef(0);
   const [libraryStatus, setLibraryStatus] = useState<"loading" | "ready" | "failed">("loading");
   const smartListSeq = useRef(0);
@@ -440,7 +450,8 @@ export function App() {
       }
       if (e.key === "Escape") {
         if (inInput) return;
-        if (smartEditor) setSmartEditor(null);
+        if (metadataEditor) setMetadataEditor(null);
+        else if (smartEditor) setSmartEditor(null);
         else if (clipTarget) setClipTarget(null);
         else if (pickerEntries) setPickerEntries(null);
         else if (maintenanceOpen) setMaintenanceOpen(false);
@@ -458,7 +469,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [smartEditor, clipTarget, pickerEntries, maintenanceOpen, themeStudioOpen, commandPaletteOpen, importOpen, nowPlayingOpen, settingsOpen, setThemeStudioOpen, setCommandPaletteOpen, setNowPlayingOpen, setSettingsOpen]);
+  }, [metadataEditor, smartEditor, clipTarget, pickerEntries, maintenanceOpen, themeStudioOpen, commandPaletteOpen, importOpen, nowPlayingOpen, settingsOpen, setThemeStudioOpen, setCommandPaletteOpen, setNowPlayingOpen, setSettingsOpen]);
 
   const resolveAndPlayTrack = async (track: Track, part?: TrackPart, explicitCid?: number) => {
     try {
@@ -721,6 +732,7 @@ export function App() {
     if (!pickerEntries || pickerEntries.length === 0) return;
     try {
       await ipcPlaylistAddItems(targetId, pickerEntries);
+      void refreshSmartPlaylists().catch(showError);
       const updated = await ipcPlaylistList();
       setPlaylists(updated);
       if (selectedPlaylistId === targetId && viewMode === "playlist") {
@@ -743,6 +755,7 @@ export function App() {
     try {
       const created = await ipcPlaylistCreate(name, "");
       await ipcPlaylistAddItems(created.id, pickerEntries);
+      void refreshSmartPlaylists().catch(showError);
       const updated = await ipcPlaylistList();
       setPlaylists(updated);
       showToast(`已新建「${created.title}」并加入 ${pickerEntries.length} 首`);
@@ -755,29 +768,52 @@ export function App() {
     }
   };
 
+  const refreshAfterBatch = (playlistId: string) => {
+    void refreshSmartPlaylists().catch(showError);
+    void ipcPlaylistList().then(setPlaylists).catch(showError);
+    const current = useLibraryStore.getState();
+    if (current.viewMode !== "playlist" || current.selectedPlaylistId !== playlistId) return;
+    setSelectedPositions(new Set());
+    setSelectionMode(false);
+    void loadLocalTracks(playlistId);
+  };
+
+  const handleUndoBatch = async () => {
+    const id = removedBatch[0]?.playlist_id;
+    if (!id || id !== selectedPlaylistId || changingBatch) return;
+    setChangingBatch(true);
+    try {
+      await ipcPlaylistRestoreItems(id, removedBatch);
+      showToast(`已恢复 ${removedBatch.length} 首曲目`);
+      setRemovedBatch([]);
+      refreshAfterBatch(id);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setChangingBatch(false);
+    }
+  };
+
   const handleBatchRemoveSelected = async () => {
-    if (!selectedPlaylistId || selectedPositions.size === 0) return;
+    if (!selectedPlaylistId || selectedPositions.size === 0 || changingBatch) return;
     const positions = Array.from(selectedPositions);
     const stableIds = playlistTracks
       .filter((pt) => selectedPositions.has(pt.position))
       .map((pt) => pt.item_id)
       .filter((id): id is string => Boolean(id && id.trim()));
+    setChangingBatch(true);
     try {
       const removed =
         stableIds.length === positions.length
           ? await ipcPlaylistRemoveItemsByIds(selectedPlaylistId, stableIds)
           : await ipcPlaylistRemoveItemsBatch(selectedPlaylistId, positions);
-      const [items, pls] = await Promise.all([
-        ipcPlaylistGetItems(selectedPlaylistId),
-        ipcPlaylistList(),
-      ]);
-      setPlaylistTracks(items);
-      setPlaylists(pls);
-      setSelectedPositions(new Set());
-      setSelectionMode(false);
+      if (removed.length) setRemovedBatch(removed);
+      refreshAfterBatch(selectedPlaylistId);
       showToast(`已移出 ${removed.length} 首曲目`);
     } catch (err) {
       showError(err);
+    } finally {
+      setChangingBatch(false);
     }
   };
 
@@ -787,18 +823,14 @@ export function App() {
     if (!item) return;
     try {
       await ipcPlaylistRemoveItem(selectedPlaylistId, item.position);
-      const [items, pls] = await Promise.all([
-        ipcPlaylistGetItems(selectedPlaylistId),
-        ipcPlaylistList(),
-      ]);
-      setPlaylistTracks(items);
-      setPlaylists(pls);
+      refreshAfterBatch(selectedPlaylistId);
     } catch (err) {
       showError(err);
     }
   };
 
   const handleImported = async (playlist: LocalPlaylist) => {
+    void refreshSmartPlaylists().catch(showError);
     const [pls, items] = await Promise.all([
       ipcPlaylistList(),
       ipcPlaylistGetItems(playlist.id),
@@ -928,7 +960,12 @@ export function App() {
   const activePlaylist = playlists.find((p) => p.id === selectedPlaylistId);
   const displayedItems = viewMode === "smart" ? smartPlaylistTracks : playlistTracks;
   const rawDisplayedTracks: Track[] = useMemo(
-    () => (viewMode === "search" ? searchResults : displayedItems.map((i) => i.track)),
+    () => (viewMode === "search" ? searchResults : displayedItems.map((i) => ({
+      ...i.track,
+      title: i.custom_title?.trim() || i.track.title,
+      owner_name: i.custom_artist?.trim() || i.track.owner_name,
+      cover_hash: i.custom_cover_hash || i.track.cover_hash,
+    }))),
     [viewMode, searchResults, displayedItems],
   );
   const rawDisplayedCids = useMemo(
@@ -942,16 +979,27 @@ export function App() {
       .map((track, idx) => ({
         track,
         cid: rawDisplayedCids?.[idx] ?? 0,
-        position: viewMode === "playlist" ? playlistTracks[idx]?.position ?? idx : idx,
+        item: viewMode === "search" ? undefined : displayedItems[idx],
+        position: viewMode === "playlist" ? displayedItems[idx]?.position ?? idx : idx,
       }))
       .filter((entry) => {
         if (!kw) return true;
         return (
           entry.track.title.toLowerCase().includes(kw) ||
-          entry.track.owner_name.toLowerCase().includes(kw)
+          entry.track.owner_name.toLowerCase().includes(kw) ||
+          entry.item?.custom_album?.toLowerCase().includes(kw) ||
+          entry.item?.tags?.some((tag) => tag.toLowerCase().includes(kw)) ||
+          entry.item?.track.title.toLowerCase().includes(kw) ||
+          entry.item?.track.owner_name.toLowerCase().includes(kw)
         );
       });
-  }, [rawDisplayedTracks, rawDisplayedCids, libraryFilter, viewMode, playlistTracks]);
+  }, [rawDisplayedTracks, rawDisplayedCids, libraryFilter, viewMode, displayedItems]);
+
+  const rowMeta = useMemo(() => filteredEntries.map(({ item }) => item && ({
+    itemId: item.item_id,
+    customAlbum: item.custom_album,
+    tags: item.tags,
+  })), [filteredEntries]);
 
   const displayedTracks = useMemo(
     () => filteredEntries.map((e) => e.track),
@@ -1225,7 +1273,7 @@ export function App() {
                       title="批量检测失效视频并替换（保留剪辑与歌词映射）"
                     >
                       <Wrench size={12} />
-                      失效检测
+                      失效与去重
                     </button>
                     <button
                       type="button"
@@ -1248,7 +1296,18 @@ export function App() {
             )}
           </div>
 
-          {selectionMode && viewMode === "playlist" && (
+          {viewMode === "playlist" && removedBatch.length > 0 && removedBatch[0].playlist_id === selectedPlaylistId && (
+            <div role="status" className="mb-2 flex items-center gap-3 rounded-lg bg-white/5 px-3 py-2 text-xs text-white/80">
+              已移出 {removedBatch.length} 首曲目
+              <button type="button" disabled={changingBatch} onClick={() => void handleUndoBatch()} className="text-sky-200 hover:underline">
+                撤销移出
+              </button>
+              <button type="button" disabled={changingBatch} aria-label="关闭撤销提示" className="ml-auto" onClick={() => setRemovedBatch([])}>
+                <X size={14} />
+              </button>
+            </div>
+          )}
+          {selectionMode && viewMode === "playlist" && libraryStatus === "ready" && (
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 py-2 text-xs text-sky-100">
               <div className="flex items-center gap-2 tabular-nums">
                 <span>已选 {selectedPositions.size} 首</span>
@@ -1276,6 +1335,20 @@ export function App() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  disabled={!selectedPositions.size || changingBatch}
+                  onClick={() => {
+                    const ids = playlistTracks.filter((pt) => selectedPositions.has(pt.position))
+                      .flatMap((pt) => pt.item_id ? [pt.item_id] : []);
+                    if (ids.length !== selectedPositions.size) return showToast("曲库已变化，请重新选择");
+                    setMetadataEditor({ ids });
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] hover:bg-white/20 disabled:opacity-40"
+                >
+                  <Tag size={12} />
+                  批量标签
+                </button>
+                <button
+                  type="button"
                   disabled={selectedPositions.size === 0}
                   onClick={() => {
                     const entries = playlistTracks
@@ -1295,7 +1368,7 @@ export function App() {
                 </button>
                 <button
                   type="button"
-                  disabled={selectedPositions.size === 0}
+                  disabled={selectedPositions.size === 0 || changingBatch}
                   onClick={() => void handleBatchRemoveSelected()}
                   className="inline-flex items-center gap-1 rounded-lg border border-rose-400/35 bg-rose-500/20 px-2.5 py-1 text-[11px] text-rose-100 hover:bg-rose-500/30 disabled:opacity-40"
                 >
@@ -1401,6 +1474,11 @@ export function App() {
           ) : (
             <TrackTable
               tracks={displayedTracks}
+              rowMeta={rowMeta}
+              onEditMetadata={viewMode === "playlist" ? (idx) => {
+                const item = filteredEntries[idx]?.item;
+                if (item?.item_id) setMetadataEditor({ item });
+              } : undefined}
               currentBvid={currentTrack?.bvid ?? null}
               currentCid={currentTrack?.cid ?? null}
               currentPartTitle={currentTrack?.part_title ?? null}
@@ -1626,6 +1704,16 @@ export function App() {
         playlists={playlists}
         onClose={() => setImportOpen(false)}
         onImported={(pl) => void handleImported(pl)}
+        onError={showError}
+      />
+      <TrackMetadataModal
+        key={metadataEditor ? "open" : "closed"}
+        open={metadataEditor !== null}
+        item={metadataEditor && "item" in metadataEditor ? metadataEditor.item : null}
+        batchItemIds={metadataEditor && "ids" in metadataEditor ? metadataEditor.ids : null}
+        onClose={() => setMetadataEditor(null)}
+        onSaved={() => { if (selectedPlaylistId) refreshAfterBatch(selectedPlaylistId); }}
+        onNotice={showToast}
         onError={showError}
       />
       <SmartPlaylistModal

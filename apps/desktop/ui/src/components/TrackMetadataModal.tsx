@@ -81,6 +81,7 @@ export function TrackMetadataModal({
     if (!file) return;
     setUploadingCover(true);
     try {
+      if (file.size > 12 * 1024 * 1024) throw new Error("自定义封面文件不能超过 12 MB");
       const buf = await file.arrayBuffer();
       const bytes = Array.from(new Uint8Array(buf));
       const res = await ipcLibraryUploadCustomCover(bytes);
@@ -96,6 +97,7 @@ export function TrackMetadataModal({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving || uploadingCover) return;
     setSaving(true);
     try {
       if (isBatchMode && batchItemIds) {
@@ -391,7 +393,7 @@ export function TrackMetadataModal({
               </button>
               <button
                 type="submit"
-                disabled={saving}
+                disabled={saving || uploadingCover}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500 px-4 py-1.5 text-xs font-medium text-white hover:bg-indigo-400 disabled:opacity-50"
               >
                 {saving ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
