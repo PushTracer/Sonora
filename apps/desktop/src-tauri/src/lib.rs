@@ -1,4 +1,5 @@
 mod auth;
+mod backup;
 mod channels;
 mod commands;
 mod fav_sync;
@@ -314,6 +315,30 @@ pub fn run() {
         .init();
 
     tauri::Builder::default()
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("sonora-context-menu")
+                .js_init_script_on_all_frames(include_str!("context-menu.js"))
+                .on_webview_ready(|webview| {
+                    #[cfg(windows)]
+                    if let Err(e) = webview.with_webview(|view| {
+                        // SAFETY: Tauri invokes this closure on the WebView2 UI thread.
+                        // No COM interface escapes this callback.
+                        let result = unsafe {
+                            view.controller().CoreWebView2()
+                                .and_then(|core| core.Settings())
+                                .and_then(|settings| settings.SetAreDefaultContextMenusEnabled(false))
+                        };
+                        if let Err(e) = result {
+                            warn!("could not disable native context menus: {e}");
+                        }
+                    }) {
+                        warn!("WebView2 settings unavailable: {e}");
+                    }
+                    #[cfg(not(windows))]
+                    let _ = webview;
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.show();
@@ -804,25 +829,31 @@ pub fn run() {
                     }
                 }
                 WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
+                    api.prevent_close();
                     let state = window.state::<AppState>();
-                    let close_to_tray = tauri::async_runtime::block_on(state.db.get_settings())
-                        .map(|s| s.close_to_tray)
-                        .unwrap_or(true);
-                    if close_to_tray {
-                        api.prevent_close();
-                        state.audio.set_spectrum_subscribed(false);
-                        let _ = window.hide();
-                        schedule_idle_trim(state.perf.clone());
-                    } else {
-                        let db = state.db.clone();
-                        let audio = state.audio.clone();
-                        tauri::async_runtime::block_on(persist_playback_session(&db, &audio));
-                    }
+                    let db = state.db.clone();
+                    let audio = state.audio.clone();
+                    let perf = state.perf.clone();
+                    let app = window.app_handle().clone();
+                    audio.set_spectrum_subscribed(false);
+                    let _ = window.hide();
+                    tauri::async_runtime::spawn(async move {
+                        if db.get_settings().await.map(|s| s.close_to_tray).unwrap_or(true) {
+                            schedule_idle_trim(perf);
+                        } else {
+                            let _ = tokio::time::timeout(Duration::from_secs(2),
+                                persist_playback_session(&db, &audio)).await;
+                            app.exit(0);
+                        }
+                    });
                 }
                 _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
+            backup::backup_export,
+            backup::backup_preview,
+            backup::backup_import,
             commands::ping,
             commands::auth_qr_generate,
             commands::auth_qr_poll,

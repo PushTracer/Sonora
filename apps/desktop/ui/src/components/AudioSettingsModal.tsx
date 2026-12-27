@@ -36,6 +36,7 @@ import { SPRING_FLUID } from "../lib/motion";
 import { usePlayerStore } from "../store/playerStore";
 import { useThemeStore } from "../store/themeStore";
 import { useUpdateStore } from "../store/updateStore";
+import { BackupPanel } from "./BackupPanel";
 
 const EQ_PRESETS: Array<{ label: string; gains: number[] }> = [
   { label: "平坦", gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
@@ -273,6 +274,8 @@ export function AudioSettingsModal() {
                 <X size={16} />
               </button>
             </div>
+
+            <BackupPanel />
 
             {/* Theme Studio quick link */}
             <button

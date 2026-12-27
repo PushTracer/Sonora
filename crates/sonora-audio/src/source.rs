@@ -116,7 +116,9 @@ fn sonora_to_io_error(err: SonoraError) -> std::io::Error {
             std::io::ErrorKind::ConnectionReset
         }
         SonoraError::Audio(msg) if msg.to_ascii_lowercase().contains("cancel") => {
-            std::io::ErrorKind::Interrupted
+            // read_exact retries Interrupted forever, including after a permanent
+            // cancellation. Preserve the typed inner error for the decoder.
+            std::io::ErrorKind::Other
         }
         _ => std::io::ErrorKind::Other,
     };
@@ -150,6 +152,9 @@ pub struct ChunkedHttpSource {
     last_prefetch_chunk: usize,
     prefetch_cancel: CancellationToken,
     source_cancel: CancellationToken,
+    // Only interrupt reads on the transport worker. Preparation and prefetch
+    // have their own cancellation scopes and never hold up command handling.
+    transport: Option<(std::thread::ThreadId, Arc<tokio::sync::Notify>)>,
     retry_base_delay_ms: u64,
     in_flight: InFlightMap,
 }
@@ -386,6 +391,7 @@ impl ChunkedHttpSource {
             last_prefetch_chunk: 1,
             prefetch_cancel,
             source_cancel,
+            transport: None,
             retry_base_delay_ms,
             in_flight: Arc::new(Mutex::new(HashMap::new())),
         };
@@ -477,6 +483,30 @@ impl ChunkedHttpSource {
         }
     }
 
+    pub(crate) fn bind_transport(&mut self, thread: std::thread::ThreadId, signal: Arc<tokio::sync::Notify>) {
+        self.transport = Some((thread, signal));
+    }
+
+    fn wait_chunk<T>(&self, fetch: impl Future<Output = Result<T, SonoraError>>) -> Result<T, SonoraError> {
+        self.runtime.block_on(async {
+            let interrupt = async {
+                if let Some((worker, signal)) = &self.transport {
+                    if *worker == std::thread::current().id() {
+                        return signal.notified().await;
+                    }
+                }
+                std::future::pending::<()>().await
+            };
+            tokio::select! {
+                biased;
+                _ = self.source_cancel.cancelled() => Err(SonoraError::Cancelled),
+                _ = interrupt => Err(SonoraError::Cancelled),
+                res = tokio::time::timeout(Duration::from_secs(6), fetch) =>
+                    res.unwrap_or_else(|_| Err(SonoraError::Network("audio range timeout".into()))),
+            }
+        })
+    }
+
     fn ensure_chunk(&self, chunk_idx: usize) -> Result<Arc<Vec<u8>>, std::io::Error> {
         if let Some(cached) = self.hot_chunks.get(&chunk_idx) {
             return Ok(cached);
@@ -524,7 +554,7 @@ impl ChunkedHttpSource {
         let tx = match join_or_lead {
             Ok(tx) => tx,
             Err(mut rx) => {
-                let res = self.runtime.block_on(async move {
+                let res = self.wait_chunk(async move {
                     loop {
                         if let Some(r) = rx.borrow().clone() {
                             return r;
@@ -540,7 +570,7 @@ impl ChunkedHttpSource {
 
         let start = (chunk_idx as u64) * (CHUNK_SIZE_BYTES as u64);
         let end = (start + CHUNK_SIZE_BYTES as u64 - 1).min(self.total_len.saturating_sub(1));
-        let fetch_res = self.runtime.block_on(fetch_range_with_retry(
+        let fetch_res = self.wait_chunk(fetch_range_with_retry(
             &self.http,
             &self.urls,
             self.refresh_urls.as_ref(),
@@ -763,8 +793,8 @@ impl Drop for ChunkedHttpSource {
                 .as_ref()
                 .and_then(|p| p.lock().ok().map(|g| g.iter().cloned().collect::<Vec<_>>()))
                 .unwrap_or_default();
-            // Flush synchronously when off-runtime, or spawn when inside an async executor.
-            if tokio::runtime::Handle::try_current().is_ok() {
+            // Never wait for SQLite or a cache directory scan on the playback worker.
+            if self.transport.is_some() || tokio::runtime::Handle::try_current().is_ok() {
                 self.runtime.spawn(async move {
                     let _ = idx.save_entry(entry).await;
                     let _ = idx.evict_lru(limit, prot_after).await;

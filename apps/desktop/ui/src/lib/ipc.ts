@@ -1,6 +1,30 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { publishSpectrum, publishTick } from "./liveBus";
 
+export type BackupSection = "library" | "lyrics" | "clips" | "themes" | "settings";
+export type ImportPolicy = "merge" | "skip" | "replace";
+export interface BackupPreview {
+  app_version: string;
+  created_at: number;
+  token: string;
+  sections: Array<{
+    section: BackupSection;
+    total: number;
+    conflicts: number;
+    examples: string[];
+    details: string;
+  }>;
+}
+
+export const ipcBackupExport = (sections: BackupSection[]) =>
+  invoke<string>("backup_export", { sections });
+export const ipcBackupPreview = (text: string) =>
+  invoke<BackupPreview>("backup_preview", { text });
+export const ipcBackupImport = (text: string, token: string, sections: BackupSection[], policy: ImportPolicy) =>
+  invoke<{ written: number; backup_path: string | null }>("backup_import", {
+    text, token, sections, policy,
+  });
+
 export interface VipInfo {
   status: number;
   vip_type: number;
@@ -849,7 +873,7 @@ export function sonoraCoverUrl(hash: string | null, size: 256 | 800 = 256): stri
 
 export async function ipcPing(): Promise<PingResponse> {
   if (!isTauriEnv()) {
-    return { status: "browser-preview", version: "0.1.3", engine: "mock" };
+    return { status: "browser-preview", version: "0.1.4", engine: "mock" };
   }
   return invoke<PingResponse>("ping");
 }

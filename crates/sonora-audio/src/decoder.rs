@@ -282,6 +282,11 @@ impl DecoderBackend for SymphoniaDecoder {
 
 #[cfg(test)]
 pub(crate) fn make_test_flac_bytes(num_frames: usize) -> Vec<u8> {
+    make_test_flac_stream(num_frames, 0)
+}
+
+#[cfg(test)]
+pub(crate) fn make_test_flac_stream(num_frames: usize, verbatim_every: usize) -> Vec<u8> {
     fn crc8(data: &[u8]) -> u8 {
         let mut crc = 0u8;
         for &b in data {
@@ -343,12 +348,19 @@ pub(crate) fn make_test_flac_bytes(num_frames: usize) -> Vec<u8> {
         }
         let c8 = crc8(&frame);
         frame.push(c8);
-        // Left & right constant subframes
+        // Periodic uncompressed frames force range reads even on short fixtures.
         let sample = ((idx as i16).wrapping_mul(17)) & 0x0FFF;
-        frame.push(0x00);
-        frame.extend_from_slice(&sample.to_be_bytes());
-        frame.push(0x00);
-        frame.extend_from_slice(&sample.to_be_bytes());
+        for _ in 0..2 {
+            if verbatim_every != 0 && idx % verbatim_every == 0 {
+                frame.push(0x02);
+                for n in 0..block_size {
+                    frame.extend_from_slice(&sample.wrapping_add(n as i16).to_be_bytes());
+                }
+            } else {
+                frame.push(0x00);
+                frame.extend_from_slice(&sample.to_be_bytes());
+            }
+        }
         let c16 = crc16(&frame);
         frame.extend_from_slice(&c16.to_be_bytes());
         out.extend_from_slice(&frame);

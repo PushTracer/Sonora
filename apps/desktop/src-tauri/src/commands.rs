@@ -1090,7 +1090,10 @@ pub async fn player_set_loudness_config(
 pub async fn player_list_output_devices(
     state: State<'_, AppState>,
 ) -> Result<Vec<AudioDeviceInfo>, SonoraError> {
-    state.audio.list_output_devices()
+    let engine = state.audio.clone();
+    tokio::task::spawn_blocking(move || engine.list_output_devices())
+        .await
+        .map_err(|e| SonoraError::Audio(format!("无法查询音频设备：{e}")))?
 }
 
 #[tauri::command]
@@ -1736,11 +1739,12 @@ pub fn window_hide_tray_menu(app: AppHandle) {
 }
 
 #[tauri::command]
-pub fn app_quit(app: AppHandle) {
+pub async fn app_quit(app: AppHandle) {
     let state = app.state::<AppState>();
     let db = state.db.clone();
     let audio = state.audio.clone();
-    tauri::async_runtime::block_on(crate::persist_playback_session(&db, &audio));
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2),
+        crate::persist_playback_session(&db, &audio)).await;
     app.exit(0);
 }
 

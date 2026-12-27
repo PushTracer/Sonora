@@ -21,6 +21,8 @@ use sonora_shared::{
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 
+pub mod backup;
+
 pub const DEFAULT_LIBRARY_ID: &str = "default_library";
 pub const DEFAULT_LIBRARY_TITLE: &str = "自建曲库";
 pub const OFFICIAL_THEME_SOURCE_ID: &str = "official-sonora-themes";

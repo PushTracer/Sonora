@@ -19,6 +19,7 @@ pub async fn subscribe_playback_tick(
     let engine = state.audio.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_millis(50));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut consecutive_errs = 0u32;
         loop {
             interval.tick().await;
@@ -53,6 +54,7 @@ pub async fn subscribe_spectrum(
     let engine = state.audio.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_micros(16_667));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut consecutive_errs = 0u32;
         loop {
             interval.tick().await;

@@ -208,6 +208,7 @@ struct ActiveCrossfade {
 }
 
 struct PendingLoad {
+    started: Instant,
     seq: u64,
     track: PlayableTrack,
     start_ms: u64,
@@ -251,12 +252,6 @@ struct PrewarmJob {
     rx: mpsc::UnboundedReceiver<Result<PreparedTrack, SonoraError>>,
 }
 
-impl Drop for PrewarmJob {
-    fn drop(&mut self) {
-        self.cancel.cancel();
-    }
-}
-
 fn resolve_track_duration_ms(p: &PreparedTrack) -> u64 {
     p.decoder
         .duration_ms()
@@ -278,6 +273,7 @@ fn first_clip_start_ms(track: &PlayableTrack, dur_ms: u64, bypass: bool) -> u64 
 
 #[derive(Clone)]
 pub struct AudioEngine {
+    transport: Arc<tokio::sync::Notify>,
     cmd_tx: mpsc::UnboundedSender<AudioCommand>,
     snapshot: Arc<RwLock<PlaybackSnapshot>>,
     queue: Arc<RwLock<QueueSnapshot>>,
@@ -374,7 +370,9 @@ impl AudioEngine {
             .build()
             .unwrap_or_default();
 
+        let transport = Arc::new(tokio::sync::Notify::new());
         let engine = Self {
+            transport: transport.clone(),
             cmd_tx,
             snapshot: snapshot.clone(),
             queue: queue.clone(),
@@ -392,6 +390,7 @@ impl AudioEngine {
         };
 
         let shared = WorkerShared {
+            transport,
             audio_cache_dir,
             cache_index,
             cache_limit_bytes: Arc::new(AtomicU64::new(initial_settings.audio_cache_limit_bytes)),
@@ -427,6 +426,7 @@ impl AudioEngine {
         let (cmd_tx, _) = mpsc::unbounded_channel();
         let (events_tx, _) = broadcast::channel(16);
         Self {
+            transport: Arc::new(tokio::sync::Notify::new()),
             cmd_tx,
             snapshot: Arc::new(RwLock::new(PlaybackSnapshot::default())),
             queue: Arc::new(RwLock::new(QueueSnapshot::default())),
@@ -527,13 +527,22 @@ impl AudioEngine {
             self.set_spectrum_subscribed(sub);
             return Ok(());
         }
+        let wake_read = matches!(cmd, AudioCommand::LoadAndPlay { .. } | AudioCommand::PlayQueue { .. }
+            | AudioCommand::Next | AudioCommand::Prev | AudioCommand::JumpQueue(_)
+            | AudioCommand::ClearQueue | AudioCommand::Stop | AudioCommand::Retry
+            | AudioCommand::Seek(_) | AudioCommand::Pause | AudioCommand::TogglePause);
         self.cmd_tx
             .send(cmd)
-            .map_err(|_| SonoraError::Audio("audio worker thread stopped".into()))
+            .map_err(|_| SonoraError::Audio("audio worker thread stopped".into()))?;
+        if wake_read {
+            self.transport.notify_waiters();
+        }
+        Ok(())
     }
 }
 
 struct WorkerShared {
+    transport: Arc<tokio::sync::Notify>,
     audio_cache_dir: PathBuf,
     cache_index: Option<Arc<dyn AudioCacheIndex>>,
     cache_limit_bytes: Arc<AtomicU64>,
@@ -559,6 +568,8 @@ struct WorkerShared {
 impl WorkerShared {
     fn prepare_context(&self, loudness_mode: LoudnessMode) -> PrepareContext {
         PrepareContext {
+            worker_id: thread::current().id(),
+            transport: self.transport.clone(),
             cache_dir: self.audio_cache_dir.clone(),
             cache_index: self.cache_index.clone(),
             cache_limit_bytes: self.cache_limit_bytes.load(Ordering::Relaxed),
@@ -630,6 +641,8 @@ impl WorkerShared {
 /// Unified preparation context shared identically by normal playback loading AND 15s gapless prewarming (A01).
 #[derive(Clone)]
 struct PrepareContext {
+    worker_id: thread::ThreadId,
+    transport: Arc<tokio::sync::Notify>,
     cache_dir: PathBuf,
     cache_index: Option<Arc<dyn AudioCacheIndex>>,
     cache_limit_bytes: u64,
@@ -753,8 +766,9 @@ impl PrepareContext {
                     retry_base_delay_ms: 150,
                 },
             )
-            .and_then(|source| {
+            .and_then(|mut source| {
                 check_cancel()?;
+                source.bind_transport(self.worker_id, self.transport.clone());
                 let buffered_bytes = source.buffered_bytes_handle();
                 let seekable = source.seekable_handle();
                 let total_bytes = source.total_len();
@@ -994,9 +1008,8 @@ impl WorkerState {
         self.waiting_eof_drain = false;
         self.base_pos_ms = live_pos;
 
-        if let Some(ref mut cur) = self.current {
-            let _ = cur.decoder.seek_ms(live_pos);
-        }
+        // Resume will seek once after reopening the device. A network read
+        // here would delay the Paused snapshot on a disconnected device.
         if let Some(ref mut d) = self.track_dsp {
             d.reset_state();
         }
@@ -1219,7 +1232,11 @@ impl WorkerState {
 
     fn invalidate_prewarm(&mut self) {
         self.preloaded = None;
-        self.prewarm_job = None; // Drop cancels token
+        // A successful job transfers the token to PreparedTrack. Dropping its
+        // receiver must not cancel later HTTP reads on the promoted decoder.
+        if let Some(job) = self.prewarm_job.take() {
+            job.cancel.cancel();
+        }
     }
 
     fn cancel_pending_load(&mut self) {
@@ -1249,7 +1266,8 @@ impl WorkerState {
         };
         if effective_start_ms > 0 {
             if let Err(e) = p.decoder.seek_ms(effective_start_ms) {
-                warn!("initial seek to {effective_start_ms}ms failed: {e}");
+                self.handle_playback_failure(shared, p.track.clone(), effective_start_ms, e);
+                return;
             }
         }
 
@@ -1425,6 +1443,7 @@ impl WorkerState {
         });
 
         self.pending_load = Some(PendingLoad {
+            started: Instant::now(),
             seq,
             track,
             start_ms,
@@ -1442,10 +1461,14 @@ impl WorkerState {
         failed_pos_ms: u64,
         err: SonoraError,
     ) {
+        // Superseded loads are discarded by sequence before reaching here.
+        // A cancelled read on the active decoder must not leave Playing with
+        // no track, which would busy-loop and keep the transport stuck.
+        let err = match err.playback_error_kind() {
+            PlaybackErrorKind::Cancelled => SonoraError::Network("当前音频读取中断，请重试".into()),
+            _ => err,
+        };
         let kind = err.playback_error_kind();
-        if kind == PlaybackErrorKind::Cancelled {
-            return;
-        }
         error!("playback failed for {} ({:?}): {err}", track.bvid, kind);
         self.current = None;
         self.active_crossfade = None;
@@ -1499,7 +1522,10 @@ impl WorkerState {
                 if !had_output {
                     self.base_pos_ms = resume_pos;
                     if let Some(ref mut c) = self.current {
-                        let _ = c.decoder.seek_ms(resume_pos);
+                        if let Err(err) = c.decoder.seek_ms(resume_pos) {
+                            self.handle_playback_failure(shared, track, resume_pos, err);
+                            return;
+                        }
                     }
                     self.rebuild_dsp_for_rate(out_sr);
                     if let Some(ref out) = self.output {
@@ -1623,8 +1649,15 @@ fn decode_worker_loop(
     let mut raw_buf = Vec::<f32>::with_capacity(8192);
     let mut processed_buf = Vec::<f32>::with_capacity(8192);
     let mut mixed_buf = Vec::<f32>::with_capacity(8192);
+    let mut last_progress = (0, 0, Instant::now());
+    let mut last_prewarm_failure: Option<Instant> = None;
 
     loop {
+        if cmd_rx.is_closed() && cmd_rx.is_empty() {
+            st.cancel_pending_load();
+            st.invalidate_prewarm();
+            return;
+        }
         // 0. Monitor output device hotplug / unplug / OS stream errors / device recovery (A03).
         st.poll_device_health(&shared);
 
@@ -2495,6 +2528,13 @@ fn decode_worker_loop(
         }
 
         // 2. Collect finished cancellable async track load (verify `load_seq` so only latest wins!).
+        if st.pending_load.as_ref().is_some_and(|pl| pl.started.elapsed() >= Duration::from_secs(25)) {
+            if let Some(pl) = st.pending_load.take() {
+                pl.cancel.cancel();
+                st.handle_playback_failure(&shared, pl.track, pl.start_ms,
+                    SonoraError::Network("音频加载超时，请重试或切换曲目".into()));
+            }
+        }
         let finished_load = if let Some(ref mut pl) = st.pending_load {
             match pl.rx.try_recv() {
                 Ok(msg) => Some(msg),
@@ -2549,7 +2589,10 @@ fn decode_worker_loop(
                                 info!("gapless prewarm ready: {}", p.track.bvid);
                                 st.preloaded = Some(p);
                             }
-                            Err(e) => warn!("gapless prewarm failed: {e}"),
+                            Err(e) => {
+                                last_prewarm_failure = Some(Instant::now());
+                                warn!("gapless prewarm failed: {e}");
+                            }
                         }
                     } else {
                         drop(res);
@@ -2564,6 +2607,9 @@ fn decode_worker_loop(
         }
 
         // 3. When playing, push decoded DSP frames into lock-free ring buffer.
+        if st.playback_state != PlaybackState::Playing {
+            last_progress.2 = Instant::now();
+        }
         if st.playback_state == PlaybackState::Playing {
             let Some(out_sr) = st.output.as_ref().map(|o| o.sample_rate) else {
                 // Defensive guard: never remain in Playing without a live output stream (A03).
@@ -2575,6 +2621,16 @@ fn decode_worker_loop(
                     .underrun_count
                     .store(flags.underrun_count.load(Ordering::Relaxed), Ordering::Relaxed);
                 let played = flags.played_frames.load(Ordering::Relaxed);
+                if last_progress.0 != st.current_gen || last_progress.1 != played {
+                    last_progress = (st.current_gen, played, Instant::now());
+                } else if last_progress.2.elapsed() >= Duration::from_secs(3)
+                    && st.output.as_ref().is_some_and(|o| o.producer.slots() == 0)
+                {
+                    // A full PCM ring with no consumption indicates a stalled
+                    // output callback, not an empty network buffer.
+                    st.handle_device_disconnected(&shared, "音频设备停止响应，已暂停；点击继续以重新打开设备".into());
+                    continue;
+                }
                 let live_pos =
                     st.base_pos_ms + (played as u128 * 1000 / out_sr.max(1) as u128) as u64;
                 let dur = shared.duration_ms.load(Ordering::Relaxed);
@@ -2618,7 +2674,8 @@ fn decode_worker_loop(
                                 .prewarm_job
                                 .as_ref()
                                 .is_some_and(|j| j.key == key && j.quality_pref == pref);
-                            if !already_ready && !already_running {
+                            if !already_ready && !already_running && last_prewarm_failure
+                                .is_none_or(|at| at.elapsed() >= Duration::from_secs(3)) {
                                 let (tx, rx) = mpsc::unbounded_channel();
                                 let cancel = CancellationToken::new();
                                 let cancel_bg = cancel.clone();
@@ -2932,9 +2989,7 @@ fn decode_worker_loop(
                         let resume_pos_ms = shared.position_ms.load(Ordering::Relaxed);
                         let kind = err.playback_error_kind();
                         if let Some(cur_track) = st.current.take().map(|p| p.track.clone()) {
-                            if st.midstream_recovery_attempts < 2
-                                && kind != PlaybackErrorKind::Cancelled
-                            {
+                            if st.midstream_recovery_attempts < 2 {
                                 st.midstream_recovery_attempts += 1;
                                 let recovery_pref = if st.midstream_recovery_attempts >= 2 {
                                     downgrade_one_tier(st.quality_pref)
@@ -3194,6 +3249,10 @@ mod tests {
     }
 
     async fn spawn_static_audio_server(bytes: Vec<u8>) -> String {
+        spawn_range_server(bytes, None).await
+    }
+
+    async fn spawn_range_server(bytes: Vec<u8>, stall: Option<Arc<tokio::sync::Notify>>) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
@@ -3204,6 +3263,7 @@ mod tests {
             loop {
                 let Ok((mut sock, _)) = listener.accept().await else { break };
                 let d = data.clone();
+                let stall = stall.clone();
                 tokio::spawn(async move {
                     let mut buf = [0u8; 2048];
                     let n = match sock.read(&mut buf).await {
@@ -3221,6 +3281,13 @@ mod tests {
                                 start = a.parse().unwrap_or(0);
                                 end = b.parse().unwrap_or(end);
                             }
+                        }
+                    }
+                    if start > 0 {
+                        if let Some(signal) = stall {
+                            signal.notify_one();
+                            let _ = sock.read(&mut buf).await;
+                            return;
                         }
                     }
                     let total = d.len() as u64;
@@ -3342,7 +3409,7 @@ mod tests {
                     return Err(SonoraError::Network(format!("network down for {bvid}")));
                 }
                 Ok(ResolvedAudioStream {
-                    urls: vec![good_url],
+                    urls: vec![if bvid == "BV1_LEAD" || bvid == "BV1_END" {corrupt_url} else {good_url}],
                     quality: AudioQualityInfo {
                         codec_id: 30280,
                         codec_label: "HQ AAC".into(),
@@ -3747,12 +3814,14 @@ mod tests {
     struct MockAudioOutputFactory {
         inner: Arc<Mutex<MockDeviceState>>,
         slow_probe: Option<Arc<AtomicBool>>,
+        realtime: bool,
     }
 
     impl MockAudioOutputFactory {
         fn new(devices: Vec<AudioDeviceInfo>) -> Self {
             Self {
                 slow_probe: None,
+                realtime: false,
                 inner: Arc::new(Mutex::new(MockDeviceState {
                     devices,
                     active_flags: None,
@@ -3840,12 +3909,15 @@ mod tests {
             let flags_bg = flags.clone();
 
             // Lightweight mock audio hardware pull thread advancing played_frames & draining EOF.
+            let realtime = self.realtime;
             thread::spawn(move || {
+                let mut deadline = Instant::now();
                 while !stop_bg.load(Ordering::Acquire) {
                     if flags_bg.is_playing.load(Ordering::Acquire) {
                         let active_gen = flags_bg.active_generation.load(Ordering::Acquire);
                         let mut popped = 0usize;
-                        while popped < 256 {
+                        let batch = if realtime { sr as usize / 100 } else { 256 };
+                        while popped < batch {
                             match consumer.pop() {
                                 Ok(frame) => {
                                     if frame.generation < active_gen {
@@ -3863,7 +3935,12 @@ mod tests {
                             }
                         }
                     }
-                    thread::sleep(Duration::from_millis(4));
+                    if realtime {
+                        deadline += Duration::from_millis(10);
+                        thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                    } else {
+                        thread::sleep(Duration::from_millis(4));
+                    }
                 }
             });
 
@@ -3882,6 +3959,133 @@ mod tests {
                 ch,
             ))
         }
+    }
+
+    #[tokio::test]
+    async fn next_interrupts_stalled_range_and_resume_reopens_stalled_output() {
+        let stalled = Arc::new(tokio::sync::Notify::new());
+        let resolver = Arc::new(ScenarioResolver {
+            good_url: spawn_range_server(
+                crate::decoder::make_test_flac_stream(44, 1),
+                Some(stalled.clone()),
+            ).await,
+            corrupt_url: spawn_static_audio_server(crate::decoder::make_test_flac_bytes(120)).await,
+            fail_bvid_once: Arc::new(Mutex::new(HashSet::new())),
+        });
+        let output = Arc::new(MockAudioOutputFactory::new(vec![AudioDeviceInfo {
+            id: "stall".into(), name: "stall".into(), is_default: true,
+            sample_rate: Some(44_100), channels: Some(2),
+        }]));
+        let dir = std::env::temp_dir().join(format!("sonora_stall_{}", std::process::id()));
+        let engine = AudioEngine::new_with_backends(
+            dir.clone(), None, output.clone(), resolver, AppSettings::default(),
+            tokio::runtime::Handle::current(),
+        );
+        let mut events = engine.subscribe_events();
+        engine.send_command(AudioCommand::PlayQueue {
+            tracks: vec![mk_track("BV1_STALL", 1), mk_track("BV1_END", 2)],
+            start_index: 0, quality_pref: AudioQualityPref::HighAac,
+        }).await.unwrap();
+        wait_for_snapshot(&mut events, |s| s.state == PlaybackState::Playing, 2500)
+            .await.expect("first chunk should start playback");
+        tokio::time::timeout(Duration::from_secs(2), stalled.notified())
+            .await.expect("server should hold later requests");
+        // Let the decoder exhaust the first 64 KiB and join the blocked prefetch.
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let start = Instant::now();
+        engine.send_command(AudioCommand::Next).await.unwrap();
+        wait_for_snapshot(&mut events, |s| s.state == PlaybackState::Playing
+            && s.track_key.as_deref() == Some("BV1_END:2"), 1000)
+            .await.expect("Next must preempt the six-second range timeout");
+        eprintln!("Next after stalled Range took {:?}", start.elapsed());
+        let stop = output.inner.lock().unwrap().stop_consumer.clone().unwrap();
+        stop.store(true, Ordering::Release);
+        wait_for_snapshot(&mut events, |s| s.state == PlaybackState::Paused, 5000)
+            .await.expect("dead audio callback should pause playback");
+        engine.send_command(AudioCommand::Resume).await.unwrap();
+        wait_for_snapshot(&mut events, |s| s.state == PlaybackState::Playing, 1500)
+            .await.expect("resume should recreate the output");
+        let pos = engine.live_tick().0;
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert!(engine.live_tick().0 > pos, "new device must consume audio");
+        engine.send_command(AudioCommand::Stop).await.unwrap();
+        drop(engine);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn promoted_prewarm_keeps_reading_past_cached_ranges() {
+        run_prewarm_sequence(false).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "real-time 4:30 local FLAC playback, no external network or hardware"]
+    async fn realtime_long_playback_with_prewarm_and_following_track() {
+        run_prewarm_sequence(true).await;
+    }
+
+    async fn run_prewarm_sequence(realtime: bool) {
+        let short = spawn_static_audio_server(crate::decoder::make_test_flac_bytes(16)).await;
+        let bytes = if realtime {
+            crate::decoder::make_test_flac_stream(2908, 8)
+        } else {
+            crate::decoder::make_test_flac_stream(44, 1)
+        };
+        assert!(bytes.len() > 6 * crate::source::CHUNK_SIZE_BYTES);
+        let resolver = Arc::new(ScenarioResolver {
+            corrupt_url: short,
+            good_url: spawn_static_audio_server(bytes).await,
+            fail_bvid_once: Arc::new(Mutex::new(HashSet::new())),
+        });
+        let mut output = MockAudioOutputFactory::new(vec![AudioDeviceInfo {
+            id: "clock".into(), name: "clock".into(), is_default: true,
+            sample_rate: Some(44_100), channels: Some(2),
+        }]);
+        output.realtime = realtime;
+        let dir = std::env::temp_dir().join(format!("sonora_handoff_{}_{}", std::process::id(), realtime));
+        let engine = AudioEngine::new_with_backends(dir.clone(), None, Arc::new(output), resolver,
+            AppSettings::default(), tokio::runtime::Handle::current());
+        let mut events = engine.subscribe_events();
+        let start = Instant::now();
+        engine.send_command(AudioCommand::PlayQueue {
+            tracks: vec![mk_track("BV1_LEAD", 1), mk_track("BV1_LONG", 2), mk_track("BV1_END", 3)],
+            start_index: 0, quality_pref: AudioQualityPref::HighAac,
+        }).await.unwrap();
+        let mut on_long = false;
+        let mut last = 0;
+        let mut progress_at = Instant::now();
+        let mut next_report = 30_000;
+        loop {
+            assert!(start.elapsed().as_secs() < if realtime { 320 } else { 18 }, "handoff timeout at {last}");
+            if let Ok(Ok(EngineEvent::SnapshotChanged(s))) =
+                tokio::time::timeout(Duration::from_millis(100), events.recv()).await {
+                assert_ne!(s.state, PlaybackState::Error, "{:?}", s.error_message);
+                match s.track_key.as_deref() {
+                    Some("BV1_LONG:2") => {
+                        assert_ne!(s.state, PlaybackState::Buffering, "prewarmed track required a reload");
+                        if s.state == PlaybackState::Playing { on_long = true; progress_at = Instant::now(); }
+                    }
+                    Some("BV1_END:3") if s.state==PlaybackState::Playing => break,
+                    _ => {}
+                }
+            }
+            if on_long {
+                let pos = engine.live_tick().0;
+                if pos > last { last = pos; progress_at = Instant::now(); }
+                assert!(progress_at.elapsed() < Duration::from_secs(3), "stalled at {last}");
+                if pos >= next_report {
+                    eprintln!("playback {pos}ms at {:?}", start.elapsed());
+                    next_report += 30_000;
+                }
+            }
+        }
+        eprintln!("advanced to third track after {last}ms, elapsed {:?}", start.elapsed());
+        assert!(last > if realtime {269_000} else {3500});
+        engine.send_command(AudioCommand::Stop).await.unwrap();
+        drop(engine);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
