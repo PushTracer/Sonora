@@ -989,6 +989,31 @@ pub async fn player_set_skip_on_error(
 }
 
 #[tauri::command]
+pub async fn player_practice_loop(
+    state: State<'_, AppState>, bvid: String, cid: i64, bounds: Option<(u64,u64)>,
+) -> Result<(), SonoraError> {
+    if let Some((start,end)) = bounds {
+        let snap = state.audio.snapshot().await;
+        let track = snap.current_track.filter(|t| t.bvid == bvid && t.cid == cid)
+            .ok_or_else(|| SonoraError::InvalidInput("曲目已切换".into()))?;
+        let valid = |ms| track.clip_segments.is_empty() || track.clip_segments.iter().any(|s| s.start_ms <= ms && ms < s.end_ms);
+        if end.saturating_sub(start) < 500 || end > snap.duration_ms || !valid(start) || !valid(end-1) {
+            return Err(SonoraError::InvalidInput("请选择有效片段内相隔至少半秒的两个时间点".into()));
+        }
+    }
+    state.audio.send_command(AudioCommand::PracticeLoop{bvid,cid,bounds}).await
+}
+
+#[tauri::command]
+pub async fn player_sleep_timer(state: State<'_, AppState>, minutes: Option<u32>) -> Result<(), SonoraError> {
+    if minutes.is_some_and(|m| !(1..=1440).contains(&m)) {
+        return Err(SonoraError::InvalidInput("定时范围为 1 至 1440 分钟".into()));
+    }
+    state.audio.send_command(AudioCommand::SleepTimer(minutes.map(|m|
+        std::time::Duration::from_secs(u64::from(m)*60)))).await
+}
+
+#[tauri::command]
 pub async fn player_seek(state: State<'_, AppState>, position_ms: u64) -> Result<(), SonoraError> {
     state.audio.send_command(AudioCommand::Seek(position_ms)).await
 }

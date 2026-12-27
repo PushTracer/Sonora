@@ -944,6 +944,8 @@ pub fn run() {
             commands::player_retry,
             commands::player_set_skip_on_error,
             commands::player_seek,
+            commands::player_practice_loop,
+            commands::player_sleep_timer,
             commands::player_set_volume,
             commands::player_set_mute,
             commands::player_set_mode,

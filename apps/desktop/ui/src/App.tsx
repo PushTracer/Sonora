@@ -1,3 +1,4 @@
+import { draggedTracks, selectRows } from "./lib/selection";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -45,8 +46,6 @@ import {
   ipcPlaylistDelete,
   ipcPlaylistGetItems,
   ipcPlaylistList,
-  ipcPlaylistRemoveItem,
-  ipcPlaylistRemoveItemsBatch,
   ipcPlaylistRemoveItemsByIds,
   ipcPlaylistRestoreItems,
   ipcSmartPlaylistDelete,
@@ -192,8 +191,14 @@ export function App() {
     title: string;
   } | null>(null);
   const [clipTarget, setClipTarget] = useState<{ track: Track; cid: number } | null>(null);
+  useEffect(() => {
+    if (clipTarget) window.dispatchEvent(new Event("sonora:editing-clips"));
+  }, [clipTarget]);
   const [selectionMode, setSelectionMode] = useState(false);
-  const [selectedPositions, setSelectedPositions] = useState<Set<number>>(new Set());
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [locate, setLocate] = useState(0);
+  const anchor = useRef<string | null>(null);
+  const drag = useRef<Array<{bvid:string; cid:number; custom_title:string | null}> | null>(null);
   const [pickerEntries, setPickerEntries] = useState<
     Array<{ bvid: string; cid: number; custom_title: string | null }> | null
   >(null);
@@ -411,7 +416,7 @@ export function App() {
         else if (nowPlayingOpen) setNowPlayingOpen(false);
         return;
       }
-      if (e.key === " " && !inInput) {
+      if (e.key === " " && !inInput && !target?.closest("button,a,[contenteditable=true]")) {
         e.preventDefault();
         void ipcPlayerTogglePause();
       }
@@ -691,7 +696,7 @@ export function App() {
       showToast(`已将 ${pickerEntries.length} 首加入「${targetName}」`);
       setPickerEntries(null);
       setSelectionMode(false);
-      setSelectedPositions(new Set());
+      setSelectedIds(new Set());
     } catch (err) {
       showError(err);
     }
@@ -711,7 +716,7 @@ export function App() {
       setPickerEntries(null);
       setPickerNewName("");
       setSelectionMode(false);
-      setSelectedPositions(new Set());
+      setSelectedIds(new Set());
     } catch (err) {
       showError(err);
     }
@@ -722,7 +727,7 @@ export function App() {
     void ipcPlaylistList().then(setPlaylists).catch(showError);
     const current = useLibraryStore.getState();
     if (current.viewMode !== "playlist" || current.selectedPlaylistId !== playlistId) return;
-    setSelectedPositions(new Set());
+    setSelectedIds(new Set());
     setSelectionMode(false);
     void loadLocalTracks(playlistId);
   };
@@ -744,18 +749,12 @@ export function App() {
   };
 
   const handleBatchRemoveSelected = async () => {
-    if (!selectedPlaylistId || selectedPositions.size === 0 || changingBatch) return;
-    const positions = Array.from(selectedPositions);
-    const stableIds = playlistTracks
-      .filter((pt) => selectedPositions.has(pt.position))
-      .map((pt) => pt.item_id)
-      .filter((id): id is string => Boolean(id && id.trim()));
+    if (!selectedPlaylistId || selectedIds.size === 0 || changingBatch) return;
+    const stableIds = Array.from(selectedIds);
+    if (!stableIds.length || !stableIds.every(id => id)) return;
     setChangingBatch(true);
     try {
-      const removed =
-        stableIds.length === positions.length
-          ? await ipcPlaylistRemoveItemsByIds(selectedPlaylistId, stableIds)
-          : await ipcPlaylistRemoveItemsBatch(selectedPlaylistId, positions);
+      const removed = await ipcPlaylistRemoveItemsByIds(selectedPlaylistId, stableIds);
       if (removed.length) setRemovedBatch(removed);
       refreshAfterBatch(selectedPlaylistId);
       showToast(`已移出 ${removed.length} 首曲目`);
@@ -768,10 +767,11 @@ export function App() {
 
   const handleRemoveFromPlaylist = async (position: number) => {
     if (!selectedPlaylistId) return;
-    const item = playlistTracks.find((i) => i.position === position) ?? playlistTracks[position];
-    if (!item) return;
+    const item = playlistTracks.find((i) => i.position === position);
+    if (!item?.item_id) return;
     try {
-      await ipcPlaylistRemoveItem(selectedPlaylistId, item.position);
+      const removed = await ipcPlaylistRemoveItemsByIds(selectedPlaylistId, [item.item_id]);
+      if (removed.length) setRemovedBatch(removed);
       refreshAfterBatch(selectedPlaylistId);
     } catch (err) {
       showError(err);
@@ -796,7 +796,7 @@ export function App() {
   const handleSelectPlaylist = async (id: string) => {
     setLibraryFilter("");
     setSelectionMode(false);
-    setSelectedPositions(new Set());
+    setSelectedIds(new Set());
     await loadLocalTracks(id);
   };
 
@@ -806,7 +806,7 @@ export function App() {
     setSmartPlaylistTracks([]);
     setLibraryFilter("");
     setSelectionMode(false);
-    setSelectedPositions(new Set());
+    setSelectedIds(new Set());
     const items = await ipcSmartPlaylistGetItems(id);
     const current = useLibraryStore.getState();
     if (seq === smartItemsSeq.current && current.viewMode === "smart" && current.selectedSmartPlaylistId === id) {
@@ -966,10 +966,29 @@ export function App() {
   const selectedIndices = useMemo(() => {
     const s = new Set<number>();
     filteredEntries.forEach((entry, idx) => {
-      if (selectedPositions.has(entry.position)) s.add(idx);
+      if (entry.item?.item_id && selectedIds.has(entry.item.item_id)) s.add(idx);
     });
     return s;
-  }, [filteredEntries, selectedPositions]);
+  }, [filteredEntries, selectedIds]);
+
+  const visibleIds = useMemo(() => filteredEntries.map(row => row.item?.item_id ?? ""), [filteredEntries]);
+  const scope = viewMode + ":" + (viewMode === "smart" ? selectedSmartPlaylistId : selectedPlaylistId) + (libraryFilter ? ":filtered" : "");
+  useEffect(() => { anchor.current = null; drag.current = null; }, [scope, libraryFilter]);
+  const blocked = Boolean(metadataEditor || smartEditor || clipTarget || pickerEntries || maintenanceOpen ||
+    themeStudioOpen || commandPaletteOpen || importOpen || nowPlayingOpen || settingsOpen);
+  useEffect(() => {
+    if (blocked || viewMode !== "playlist" || libraryStatus !== "ready") return;
+    const all = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "a" || e.defaultPrevented ||
+          useAuthStore.getState().loginModalOpen || usePlayerStore.getState().queueOpen ||
+          (e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable=true],[role=dialog]"))) return;
+      e.preventDefault();
+      setSelectionMode(true);
+      setSelectedIds(new Set(visibleIds.filter(Boolean)));
+    };
+    window.addEventListener("keydown", all);
+    return () => window.removeEventListener("keydown", all);
+  }, [visibleIds, blocked, viewMode, libraryStatus]);
 
   const heading =
     viewMode === "search"
@@ -1056,6 +1075,17 @@ export function App() {
       {/* Main workspace */}
       <div className="flex min-h-0 flex-1 gap-3 p-3 pb-2">
         <Sidebar
+          onDropTracks={id => {
+            const entries = drag.current;
+            drag.current = null;
+            if (!entries?.length) return;
+            void ipcPlaylistAddItems(id, entries).then(async () => {
+              setPlaylists(await ipcPlaylistList());
+              if (useLibraryStore.getState().selectedPlaylistId === id) void loadLocalTracks(id);
+              void refreshSmartPlaylists().catch(showError);
+              showToast("已添加到曲库");
+            }).catch(showError);
+          }}
           onOpenImport={openImport}
           onSelectPlaylist={(id) => void handleSelectPlaylist(id)}
           onSelectSmartPlaylist={(id) => void selectSmartPlaylist(id).catch(showError)}
@@ -1228,11 +1258,17 @@ export function App() {
                       <Wrench size={12} />
                       失效与去重
                     </button>
+                    {currentTrack && <button type="button" className="rounded-lg px-2 py-1 text-xs hover:bg-white/10"
+                      onClick={() => {
+                        if (filteredEntries.some(e => e.track.bvid === currentTrack.bvid && (!e.cid || e.cid === currentTrack.cid))) {
+                          setLocate(v => v+1);
+                        } else showToast("当前曲目不在显示列表中");
+                      }}>定位当前</button>}
                     <button
                       type="button"
                       onClick={() => {
                         setSelectionMode((v) => !v);
-                        setSelectedPositions(new Set());
+                        setSelectedIds(new Set());
                       }}
                       className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs transition ${
                         selectionMode
@@ -1263,22 +1299,22 @@ export function App() {
           {selectionMode && viewMode === "playlist" && libraryStatus === "ready" && (
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 py-2 text-xs text-sky-100">
               <div className="flex items-center gap-2 tabular-nums">
-                <span>已选 {selectedPositions.size} 首</span>
+                <span>已选 {selectedIds.size} 首</span>
                 <button
                   type="button"
                   onClick={() => {
-                    const next = new Set(selectedPositions);
-                    filteredEntries.forEach((e) => next.add(e.position));
-                    setSelectedPositions(next);
+                    const next = new Set(selectedIds);
+                    filteredEntries.forEach(e => { if (e.item?.item_id) next.add(e.item.item_id); });
+                    setSelectedIds(next);
                   }}
                   className="rounded-md bg-white/10 px-2 py-0.5 text-[11px] hover:bg-white/20"
                 >
                   全选当前
                 </button>
-                {selectedPositions.size > 0 && (
+                {selectedIds.size > 0 && (
                   <button
                     type="button"
-                    onClick={() => setSelectedPositions(new Set())}
+                    onClick={() => setSelectedIds(new Set())}
                     className="rounded-md px-2 py-0.5 text-[11px] text-white/70 hover:bg-white/10"
                   >
                     清空
@@ -1288,11 +1324,11 @@ export function App() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={!selectedPositions.size || changingBatch}
+                  disabled={!selectedIds.size || changingBatch}
                   onClick={() => {
-                    const ids = playlistTracks.filter((pt) => selectedPositions.has(pt.position))
+                    const ids = playlistTracks.filter((pt) => pt.item_id && selectedIds.has(pt.item_id))
                       .flatMap((pt) => pt.item_id ? [pt.item_id] : []);
-                    if (ids.length !== selectedPositions.size) return showToast("曲库已变化，请重新选择");
+                    if (ids.length !== selectedIds.size) return showToast("曲库已变化，请重新选择");
                     setMetadataEditor({ ids });
                   }}
                   className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] hover:bg-white/20 disabled:opacity-40"
@@ -1302,10 +1338,10 @@ export function App() {
                 </button>
                 <button
                   type="button"
-                  disabled={selectedPositions.size === 0}
+                  disabled={selectedIds.size === 0}
                   onClick={() => {
                     const entries = playlistTracks
-                      .filter((pt) => selectedPositions.has(pt.position))
+                      .filter((pt) => pt.item_id && selectedIds.has(pt.item_id))
                       .map((pt) => ({
                         bvid: pt.track.bvid,
                         cid: pt.cid,
@@ -1321,7 +1357,7 @@ export function App() {
                 </button>
                 <button
                   type="button"
-                  disabled={selectedPositions.size === 0 || changingBatch}
+                  disabled={selectedIds.size === 0 || changingBatch}
                   onClick={() => void handleBatchRemoveSelected()}
                   className="inline-flex items-center gap-1 rounded-lg border border-rose-400/35 bg-rose-500/20 px-2.5 py-1 text-[11px] text-rose-100 hover:bg-rose-500/30 disabled:opacity-40"
                 >
@@ -1392,6 +1428,14 @@ export function App() {
             <div className="flex-1" />
           ) : (
             <TrackTable
+              key={scope}
+              scope={scope}
+              cids={displayedCids}
+              locate={locate}
+              onDragRow={i => {
+                if (i === null) { drag.current = null; return; }
+                drag.current = draggedTracks(filteredEntries, visibleIds, i, selectionMode ? selectedIds : new Set());
+              }}
               tracks={displayedTracks}
               rowMeta={rowMeta}
               onEditMetadata={viewMode === "playlist" ? (idx) => {
@@ -1409,16 +1453,14 @@ export function App() {
               clippedBvids={clippedBvids}
               selectionMode={selectionMode && viewMode === "playlist"}
               selectedIndices={selectedIndices}
-              onToggleSelect={(idx) => {
-                const pos = filteredEntries[idx]?.position;
-                if (pos === undefined) return;
-                setSelectedPositions((prev) => {
-                  const next = new Set(prev);
-                  if (next.has(pos)) next.delete(pos);
-                  else next.add(pos);
-                  return next;
-                });
-              }}
+              onToggleSelect={viewMode === "playlist" ? (idx, shift) => {
+                const id = visibleIds[idx];
+                if (!id) return;
+                setSelectionMode(true);
+                const from = anchor.current;
+                setSelectedIds(prev => selectRows(visibleIds, prev, from, idx, shift));
+                if (!shift || !from) anchor.current = id;
+              } : undefined}
               onPlayTrack={(_, i) => void handlePlayFromList(displayedTracks, i, displayedCids)}
               onPlayPart={(t, p) => void handlePlayPart(t, p)}
               onToggleExpand={(t) => void handleToggleExpand(t)}

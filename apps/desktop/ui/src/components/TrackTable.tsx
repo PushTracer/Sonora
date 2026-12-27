@@ -1,4 +1,6 @@
-import { useMemo, useRef, useState } from "react";
+import { TrackMenu, type MenuAction } from "./TrackMenu";
+import { dragType } from "../lib/selection";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { motion } from "motion/react";
 import {
@@ -38,7 +40,13 @@ export interface TrackRowMeta {
   tags?: string[];
 }
 
+const scrollPositions = new Map<string, number>();
+
 interface TrackTableProps {
+  scope: string;
+  cids?: number[];
+  locate: number;
+  onDragRow: (index: number | null) => void;
   tracks: Track[];
   rowMeta?: Array<TrackRowMeta | undefined>;
   currentBvid: string | null;
@@ -52,7 +60,7 @@ interface TrackTableProps {
   clippedBvids?: Set<string>;
   selectionMode?: boolean;
   selectedIndices?: Set<number>;
-  onToggleSelect?: (index: number) => void;
+  onToggleSelect?: (index: number, shift: boolean) => void;
   onPlayTrack: (track: Track, index: number) => void;
   onPlayPart: (track: Track, part: TrackPart) => void;
   onToggleExpand: (track: Track) => void;
@@ -99,7 +107,7 @@ interface FlatRow {
  * spring heart burst sync, and invalid-track "search alternative" quick action.
  */
 export function TrackTable({
-  tracks,
+  tracks, scope, cids, locate, onDragRow,
   rowMeta,
   currentBvid,
   currentCid = null,
@@ -126,6 +134,7 @@ export function TrackTable({
   onRemoveItem,
 }: TrackTableProps) {
   const parentRef = useRef<HTMLDivElement>(null);
+  const [menu,setMenu] = useState<{ x:number; y:number; index:number; source:Track[] } | null>(null);
   const [burstId, setBurstId] = useState<string | null>(null);
 
   const rows = useMemo<FlatRow[]>(() => {
@@ -150,17 +159,39 @@ export function TrackTable({
 
   const virtualizer = useVirtualizer({
     count: rows.length,
+    initialOffset: () => scrollPositions.get(scope) ?? 0,
     getScrollElement: () => parentRef.current,
     estimateSize: (index) => (rows[index]?.kind === "part" ? 42 : 60),
     overscan: 12,
   });
 
+  const lastLocate = useRef(locate);
+  useLayoutEffect(() => {
+    if (lastLocate.current === locate) return;
+    lastLocate.current = locate;
+    const index = rows.findIndex(r => r.track.bvid === currentBvid &&
+      (r.part ? r.part.cid === currentCid : !cids?.[r.trackIndex] || cids[r.trackIndex] === currentCid));
+    if (index >= 0) virtualizer.scrollToIndex(index, {align:"center"});
+  }, [locate, currentBvid, currentCid, rows, cids, virtualizer]);
+  const actions: MenuAction[] = [];
+  if (menu && menu.source === tracks) {
+    const i = menu.index, t = tracks[i];
+    if (!t.is_invalid) {
+      actions.push({label:"立即播放",run:()=>onPlayTrack(t,i)});
+      if (onPlayNext) actions.push({label:"下一首播放",run:()=>onPlayNext(t,undefined,i)});
+    } else if (onReplaceInvalid) actions.push({label:"替换失效曲目",run:()=>onReplaceInvalid(t,i)});
+    actions.push({label:"加入曲库…",run:()=>onAddPartToPlaylist(t,undefined,i)});
+    if (onEditMetadata) actions.push({label:"编辑曲目信息",run:()=>onEditMetadata(i)});
+    if (onEditClip) actions.push({label:"编辑剪辑",run:()=>onEditClip(t,undefined,i)});
+    if (onRemoveItem) actions.push({label:"从曲库移除",run:()=>onRemoveItem(i),danger:true});
+  }
   if (tracks.length === 0) {
     return null;
   }
 
   return (
-    <div ref={parentRef} className="min-h-0 flex-1 overflow-y-auto pr-1">
+    <div ref={parentRef} onScroll={e => scrollPositions.set(scope,e.currentTarget.scrollTop)} className="min-h-0 flex-1 overflow-y-auto pr-1">
+      {menu && actions.length > 0 && <TrackMenu x={menu.x} y={menu.y} actions={actions} close={() => setMenu(null)}/>}
       <div
         className="relative w-full"
         style={{ height: `${virtualizer.getTotalSize()}px` }}
@@ -272,7 +303,7 @@ export function TrackTable({
           }
 
           const { track, trackIndex } = row;
-          const isCurrent = currentBvid === track.bvid;
+          const isCurrent = currentBvid === track.bvid && (!cids?.[trackIndex] || currentCid === cids[trackIndex]);
           const isBuffering = isCurrent && playbackState === "buffering";
           const isLocalFav = localFavoritedBvids.has(track.bvid);
           const isRemoteFav = Boolean(remoteFavoritedBvids?.has(track.bvid));
@@ -289,6 +320,23 @@ export function TrackTable({
           return (
             <div
               key={row.key}
+              draggable
+              onDragStart={e => {
+                e.dataTransfer.setData(dragType, String(trackIndex));
+                e.dataTransfer.effectAllowed = "copy";
+                onDragRow(trackIndex);
+              }}
+              onDragEnd={() => onDragRow(null)}
+              onClickCapture={e => {
+                if (onToggleSelect && (e.shiftKey || e.ctrlKey || e.metaKey)) {
+                  e.preventDefault(); e.stopPropagation(); onToggleSelect(trackIndex, e.shiftKey);
+                }
+              }}
+              onContextMenu={e => {
+                e.preventDefault();
+                const rect = e.currentTarget.getBoundingClientRect();
+                setMenu({x:e.clientX || rect.left+30,y:e.clientY || rect.top+20,index:trackIndex,source:tracks});
+              }}
               className="absolute left-0 top-0 w-full pb-1.5"
               style={{
                 height: `${vRow.size}px`,
@@ -307,7 +355,7 @@ export function TrackTable({
                 {selectionMode ? (
                   <button
                     type="button"
-                    onClick={() => onToggleSelect?.(trackIndex)}
+                    onClick={() => onToggleSelect?.(trackIndex, false)}
                     className="flex w-7 shrink-0 items-center justify-center text-sky-300"
                     title={isSelected ? "取消选择" : "选择"}
                   >
@@ -342,6 +390,7 @@ export function TrackTable({
                   {cover ? (
                     <img
                       src={cover}
+                      draggable={false}
                       alt=""
                       loading="lazy"
                       onError={(e) => {
@@ -360,7 +409,7 @@ export function TrackTable({
                   type="button"
                   onClick={() =>
                     selectionMode
-                      ? onToggleSelect?.(trackIndex)
+                      ? onToggleSelect?.(trackIndex, false)
                       : !track.is_invalid && onPlayTrack(track, trackIndex)
                   }
                   disabled={!selectionMode && track.is_invalid}

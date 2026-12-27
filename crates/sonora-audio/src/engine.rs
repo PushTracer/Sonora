@@ -138,6 +138,8 @@ pub enum AudioCommand {
     Pause,
     Resume,
     Seek(u64),
+    PracticeLoop { bvid: String, cid: i64, bounds: Option<(u64,u64)> },
+    SleepTimer(Option<Duration>),
     SetVolume(f32),
     SetMute(bool),
     SetMode(PlayMode),
@@ -685,6 +687,7 @@ struct PrepareContext {
 }
 
 mod prepare;
+mod practice;
 
 fn unix_now_secs() -> i64 {
     SystemTime::now()
@@ -721,6 +724,7 @@ struct WorkerState {
     playback_state: PlaybackState,
     base_pos_ms: u64,
     clip_bypass_target: Option<ClipBypassTarget>,
+    practice: Option<practice::LoopRange>,
     current_gen: u64,
     waiting_eof_drain: bool,
     pending_samples: Vec<f32>,
@@ -735,6 +739,30 @@ struct WorkerState {
 }
 
 impl WorkerState {
+    fn pause(&mut self, shared: &WorkerShared) {
+        if let Some(ref mut pl) = self.pending_load {
+            pl.pause_after_load = true;
+            return;
+        }
+        if self.playback_state == PlaybackState::Playing {
+            self.playback_state = PlaybackState::Paused;
+            if let Some(ref out) = self.output {
+                out.flags.is_playing.store(false, Ordering::Release);
+            }
+            let pos = shared.position_ms.load(Ordering::Relaxed);
+            let buf = shared.buffered_ms.load(Ordering::Relaxed);
+            let dur = shared.duration_ms.load(Ordering::Relaxed);
+            shared.publish_state(self.make_snapshot(
+                self.playback_state,
+                pos,
+                buf,
+                dur,
+                None,
+                None,
+            ));
+        }
+    }
+
     fn loudness_config(&self) -> LoudnessConfig {
         LoudnessConfig {
             enabled: self.settings.loudness_norm,
@@ -1248,6 +1276,7 @@ impl WorkerState {
         is_recovery: bool,
         ignore_existing_cache: bool,
     ) {
+        if !is_recovery { self.practice = None; }
         self.cancel_pending_load();
         self.restored_track = None;
         self.active_crossfade = None;
@@ -1492,6 +1521,7 @@ fn decode_worker_loop(
         playback_state: PlaybackState::Idle,
         base_pos_ms: 0,
         clip_bypass_target: None,
+        practice: None,
         current_gen: init_gen,
         waiting_eof_drain: false,
         pending_samples: Vec::with_capacity(16384),
@@ -1507,6 +1537,7 @@ fn decode_worker_loop(
     let mut processed_buf = Vec::<f32>::with_capacity(8192);
     let mut mixed_buf = Vec::<f32>::with_capacity(8192);
     let mut last_progress = (0, 0, Instant::now());
+    let mut sleep_deadline: Option<Instant> = None;
     let mut last_prewarm_failure: Option<Instant> = None;
 
     loop {
@@ -1521,7 +1552,24 @@ fn decode_worker_loop(
         // 1. Drain pending commands, coalescing rapid Seek drags to the latest target (A01).
         let mut coalesced_seek: Option<u64> = None;
         while let Ok(cmd) = cmd_rx.try_recv() {
+            if matches!(&cmd, AudioCommand::SetClipBypass {bypass:true,..} | AudioCommand::RestoreSession(_)) {
+                st.practice = None;
+            }
             match cmd {
+                AudioCommand::SleepTimer(delay) => {
+                    sleep_deadline = delay.and_then(|d| Instant::now().checked_add(d));
+                    st.master_dsp.set_volume(st.settings.volume);
+                }
+                AudioCommand::PracticeLoop { bvid, cid, bounds } => {
+                    let Some(cur) = st.current.as_ref() else { continue };
+                    if cur.track.bvid != bvid || cur.track.cid != cid { continue; }
+                    st.practice = bounds.and_then(|(a,b)| practice::LoopRange::checked(
+                        a,b,shared.duration_ms.load(Ordering::Relaxed), &cur.track.clip_segments));
+                    if let Some(range) = st.practice {
+                        st.invalidate_prewarm();
+                        coalesced_seek = Some(range.start);
+                    }
+                }
                 AudioCommand::Seek(ms) => {
                     coalesced_seek = Some(ms);
                 }
@@ -1674,6 +1722,7 @@ fn decode_worker_loop(
                     }
                 }
                 AudioCommand::ClearQueue => {
+                    st.practice = None;
                     coalesced_seek = None;
                     st.queue.clear();
                     st.cancel_pending_load();
@@ -1895,29 +1944,7 @@ fn decode_worker_loop(
                         }
                     }
                 }
-                AudioCommand::Pause => {
-                    if let Some(ref mut pl) = st.pending_load {
-                        pl.pause_after_load = true;
-                        continue;
-                    }
-                    if st.playback_state == PlaybackState::Playing {
-                        st.playback_state = PlaybackState::Paused;
-                        if let Some(ref out) = st.output {
-                            out.flags.is_playing.store(false, Ordering::Release);
-                        }
-                        let pos = shared.position_ms.load(Ordering::Relaxed);
-                        let buf = shared.buffered_ms.load(Ordering::Relaxed);
-                        let dur = shared.duration_ms.load(Ordering::Relaxed);
-                        shared.publish_state(st.make_snapshot(
-                            st.playback_state,
-                            pos,
-                            buf,
-                            dur,
-                            None,
-                            None,
-                        ));
-                    }
-                }
+                AudioCommand::Pause => st.pause(&shared),
                 AudioCommand::Resume => {
                     if let Some(ref mut pl) = st.pending_load {
                         pl.pause_after_load = false;
@@ -2235,6 +2262,7 @@ fn decode_worker_loop(
                     }
                 }
                 AudioCommand::Stop => {
+                    st.practice = None;
                     coalesced_seek = None;
                     st.cancel_pending_load();
                     st.invalidate_prewarm();
@@ -2267,6 +2295,23 @@ fn decode_worker_loop(
                         None,
                     ));
                 }
+            }
+        }
+
+        if let Some(deadline) = sleep_deadline {
+            let gain = practice::fade(deadline, Instant::now());
+            if gain == 0.0 {
+                sleep_deadline = None;
+                st.pause(&shared);
+                st.master_dsp.set_volume(st.settings.volume);
+            } else if gain < 1.0 {
+                st.master_dsp.set_volume(st.settings.volume * gain);
+            }
+        }
+        if let Some(range) = st.practice {
+            let pos = coalesced_seek.unwrap_or_else(|| shared.position_ms.load(Ordering::Relaxed));
+            if pos < range.start || pos >= range.end {
+                coalesced_seek = Some(range.start);
             }
         }
 
@@ -2326,6 +2371,7 @@ fn decode_worker_loop(
                 };
                 let mut seek_recovery: Option<(PlayableTrack, u64, SonoraError)> = None;
                 if let Err(e) = cur.decoder.seek_ms(target_ms) {
+                    st.practice = None;
                     warn!("seek error: {e}");
                     let kind = e.playback_error_kind();
                     if matches!(
@@ -2521,7 +2567,7 @@ fn decode_worker_loop(
                         dur
                     };
                     let remaining_ms = effective_end_ms.saturating_sub(live_pos);
-                    if effective_end_ms > 0 && remaining_ms <= 15_000 {
+                    if st.practice.is_none() && effective_end_ms > 0 && remaining_ms <= 15_000 {
                         if let Some(next_track) = st.queue.peek_next() {
                             let key = format!("{}:{}", next_track.bvid, next_track.cid);
                             let pref = st.quality_pref;
@@ -2561,6 +2607,7 @@ fn decode_worker_loop(
                     is_clip_bypassed_for(st.clip_bypass_target.as_ref(), &cur.track);
                 if !bypass_active && !cur.track.clip_segments.is_empty() {
                     let live_pos = shared.position_ms.load(Ordering::Relaxed);
+                    if st.practice.is_some_and(|r| live_pos >= r.end) { continue; }
                     match evaluate_clip_position(live_pos, &cur.track.clip_segments) {
                         ClipAction::Continue => {}
                         ClipAction::JumpTo(target_ms) => {
@@ -2675,7 +2722,7 @@ fn decode_worker_loop(
                     let mut midstream_err: Option<SonoraError> = None;
                     let mut completed_crossfade: Option<ActiveCrossfade> = None;
 
-                    if st.active_crossfade.is_none() && st.settings.crossfade_secs >= 0.2 {
+                    if st.practice.is_none() && st.active_crossfade.is_none() && st.settings.crossfade_secs >= 0.2 {
                         if let Some(ref cur) = st.current {
                             let dur = shared.duration_ms.load(Ordering::Relaxed);
                             let pos = shared.position_ms.load(Ordering::Relaxed);
@@ -3883,6 +3930,46 @@ mod tests {
                 ch,
             ))
         }
+    }
+
+    #[tokio::test]
+    async fn d01_loop_wraps_with_hidden_window_and_sleep_pauses_without_changing_volume() {
+        let resolver = Arc::new(ScenarioResolver {
+            good_url: spawn_static_audio_server(crate::decoder::make_test_flac_stream(48, 1)).await,
+            corrupt_url: String::new(), fail_bvid_once: Arc::default(),
+        });
+        let mut output = MockAudioOutputFactory::new(vec![AudioDeviceInfo {
+            id: "clock".into(), name: "clock".into(), is_default: true,
+            sample_rate: Some(44_100), channels: Some(2),
+        }]);
+        output.realtime = true;
+        let dir = std::env::temp_dir().join(format!("sonora_d01_{}",std::process::id()));
+        let engine = AudioEngine::new_with_backends(dir.clone(),None,Arc::new(output),resolver,
+            AppSettings::default(),tokio::runtime::Handle::current());
+        engine.set_ui_visible(false);
+        let mut events = engine.subscribe_events();
+        engine.send_command(AudioCommand::PlayQueue { tracks: vec![mk_track("BV1_LOOP",1)],
+            start_index:0, quality_pref: AudioQualityPref::AutoMax }).await.unwrap();
+        let initial = wait_for_snapshot(&mut events, |s| s.state == PlaybackState::Playing, 2500).await.unwrap();
+        engine.send_command(AudioCommand::PracticeLoop { bvid: "BV1_LOOP".into(), cid:1,
+            bounds:Some((200,900)) }).await.unwrap();
+        let mut prev = 0;
+        let mut wraps = 0;
+        for _ in 0..120 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let pos = engine.live_tick().0;
+            if prev > 750 && pos < 400 { wraps += 1; }
+            if wraps >= 2 { break; }
+            prev = pos;
+        }
+        assert!(wraps >= 2,"only {wraps} wraps");
+        engine.send_command(AudioCommand::SleepTimer(Some(Duration::from_millis(250)))).await.unwrap();
+        let paused = wait_for_snapshot(&mut events,|s| s.state == PlaybackState::Paused,1500).await.unwrap();
+        assert_eq!(paused.volume,initial.volume);
+        engine.send_command(AudioCommand::Stop).await.unwrap();
+        drop(engine);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

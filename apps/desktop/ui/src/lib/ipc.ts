@@ -1189,6 +1189,9 @@ export const ipcPlayerPrev = () => invoke<void>("player_prev");
 export const ipcPlayerRetry = () => invoke<void>("player_retry");
 export const ipcPlayerSetSkipOnError = (enabled: boolean) =>
   invoke<void>("player_set_skip_on_error", { enabled });
+export const ipcPracticeLoop = (track: PlayableTrack, bounds: [number, number] | null) =>
+  invoke<void>("player_practice_loop", { bvid: track.bvid, cid: track.cid, bounds });
+export const ipcSleepTimer = (minutes: number | null) => invoke<void>("player_sleep_timer", { minutes });
 export const ipcPlayerSeek = (positionMs: number) =>
   invoke<void>("player_seek", { positionMs: Math.max(0, Math.round(positionMs)) });
 export const ipcPlayerSetVolume = (volume: number) => invoke<void>("player_set_volume", { volume });

@@ -1,3 +1,4 @@
+import { dragType } from "../lib/selection";
 import { useState } from "react";
 import {
   AlertTriangle,
@@ -25,6 +26,7 @@ import { useLibraryStore } from "../store/libraryStore";
 import { useThemeStore } from "../store/themeStore";
 
 interface SidebarProps {
+  onDropTracks: (id: string) => void;
   onOpenImport: (tab: "manual" | "favorites") => void;
   onSelectPlaylist: (id: string) => void;
   onCreatePlaylist: (title: string) => void;
@@ -39,6 +41,7 @@ interface SidebarProps {
 }
 
 export function Sidebar({
+  onDropTracks,
   onOpenImport,
   onSelectPlaylist,
   onCreatePlaylist,
@@ -66,6 +69,21 @@ export function Sidebar({
   const [addingPlaylist, setAddingPlaylist] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState("");
   const avatarSrc = account ? sonoraCoverUrl(account.face_hash, 256) : null;
+
+  const dropProps = (id: string) => ({
+    onDragOver(e: React.DragEvent) {
+      if (!e.dataTransfer.types.includes(dragType)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      e.currentTarget.classList.add("ring-2","ring-sky-300");
+    },
+    onDragLeave(e: React.DragEvent) { e.currentTarget.classList.remove("ring-2","ring-sky-300"); },
+    onDrop(e: React.DragEvent) {
+      e.preventDefault();
+      e.currentTarget.classList.remove("ring-2","ring-sky-300");
+      if (e.dataTransfer.types.includes(dragType)) onDropTracks(id);
+    },
+  });
 
   const defaultLibrary = playlists.find((p) => p.is_default || p.id === "default_library") ?? null;
   const customLibraries = playlists.filter((p) => !(p.is_default || p.id === "default_library"));
@@ -111,7 +129,7 @@ export function Sidebar({
       {defaultLibrary && (
         <button
           type="button"
-          onClick={() => onSelectPlaylist(defaultLibrary.id)}
+          {...dropProps(defaultLibrary.id)} onClick={() => onSelectPlaylist(defaultLibrary.id)}
           className={`mb-4 flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] transition ${
             viewMode === "playlist" && selectedPlaylistId === defaultLibrary.id
               ? "bg-white/14 font-medium text-white shadow-sm"
@@ -185,7 +203,7 @@ export function Sidebar({
                 <div key={pl.id} className="group flex items-center gap-1">
                   <button
                     type="button"
-                    onClick={() => onSelectPlaylist(pl.id)}
+                    {...dropProps(pl.id)} onClick={() => onSelectPlaylist(pl.id)}
                     className={`flex min-w-0 flex-1 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] transition ${
                       active ? "bg-white/14 font-medium text-white shadow-sm" : "text-white/70 hover:bg-white/[0.07] hover:text-white"
                     }`}

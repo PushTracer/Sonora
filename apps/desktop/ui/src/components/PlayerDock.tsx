@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import {
   AlertCircle,
@@ -43,6 +43,8 @@ function formatSec(sec: number): string {
   return `${m}:${r.toString().padStart(2, "0")}`;
 }
 
+import { timeline } from "../lib/timeline";
+import { PracticeControls } from "./PracticeControls";
 import { parseTimeMs } from "../lib/timecode";
 
 const MODE_CYCLE: PlayMode[] = ["sequential", "repeat_all", "repeat_one", "shuffle"];
@@ -98,8 +100,13 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
   const jumpInputRef = useRef<HTMLInputElement>(null);
   const isDraggingRef = useRef(false);
   const dragMsRef = useRef(0);
-  const effectiveDurationMs =
+  const rawDuration =
     durationMs > 0 ? durationMs : (currentTrack?.duration_sec ?? 0) * 1000;
+  const [compact, setCompact] = useState(false);
+  const clipped = compact && !!currentTrack?.clip_segments?.length;
+  const clips = JSON.stringify(currentTrack?.clip_segments ?? []);
+  const clock = useMemo(() => timeline(rawDuration, JSON.parse(clips)), [rawDuration, clips]);
+  const effectiveDurationMs = clipped ? clock.length : rawDuration;
   const durationRef = useRef(effectiveDurationMs);
   durationRef.current = effectiveDurationMs;
 
@@ -108,22 +115,26 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
   const [jumpInput, setJumpInput] = useState("0:00");
 
   useEffect(() => {
-    return subscribeLiveTick((frame) => {
+    const paint = (frame: typeof latestTick) => {
+      const position = clipped ? clock.elapsed(frame.positionMs) : frame.positionMs;
+      const buffered = clipped ? clock.elapsed(frame.bufferedMs) : frame.bufferedMs;
       const dur = durationRef.current;
-      const bufRatio = dur > 0 ? Math.min(1, Math.max(0, frame.bufferedMs / dur)) : 0;
+      const bufRatio = dur > 0 ? Math.min(1, Math.max(0, buffered / dur)) : 0;
       if (bufferedFillRef.current) {
         bufferedFillRef.current.style.transform = `scaleX(${bufRatio})`;
       }
       if (isDraggingRef.current) return;
-      const posRatio = dur > 0 ? Math.min(1, Math.max(0, frame.positionMs / dur)) : 0;
+      const posRatio = dur > 0 ? Math.min(1, Math.max(0, position / dur)) : 0;
       if (progressFillRef.current) {
         progressFillRef.current.style.transform = `scaleX(${posRatio})`;
       }
       if (timeTextRef.current) {
-        timeTextRef.current.textContent = formatSec(frame.positionMs / 1000);
+        timeTextRef.current.textContent = formatSec(position / 1000);
       }
-    });
-  }, []);
+    };
+    paint(latestTick);
+    return subscribeLiveTick(paint);
+  }, [clock, clipped, editingJump]);
 
   useEffect(() => {
     if (editingJump && jumpInputRef.current) {
@@ -193,7 +204,7 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
     isDraggingRef.current = false;
-    void ipcPlayerSeek(dragMsRef.current);
+    void ipcPlayerSeek(clipped ? clock.original(dragMsRef.current) : dragMsRef.current);
   };
 
   const handleCommitJump = () => {
@@ -202,7 +213,7 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
     if (ms === null || effectiveDurationMs <= 0) return;
     const clamped = Math.min(effectiveDurationMs, Math.max(0, ms));
     applyProgressDom(clamped);
-    void ipcPlayerSeek(clamped);
+    void ipcPlayerSeek(clipped ? clock.original(clamped) : clamped);
   };
 
   const ModeIcon = mode === "repeat_one" ? Repeat1 : mode === "shuffle" ? Shuffle : Repeat;
@@ -283,6 +294,7 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
       {/* Transport + slim hover-expandable progress bar */}
       <div className="flex flex-col items-center gap-1.5">
         <div className="flex items-center gap-2.5">
+          <PracticeControls clock={clock} clipped={clipped} toggle={() => setCompact(v => !v)} />
           <button
             type="button"
             onClick={handleCycleMode}
@@ -352,7 +364,7 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
               type="button"
               disabled={!currentTrack || effectiveDurationMs <= 0}
               onClick={() => {
-                setJumpInput(formatSec(latestTick.positionMs / 1000));
+                setJumpInput(formatSec((clipped ? clock.elapsed(latestTick.positionMs) : latestTick.positionMs) / 1000));
                 setEditingJump(true);
               }}
               className="w-11 rounded px-1 text-right transition hover:bg-white/10 hover:text-white disabled:hover:bg-transparent"
@@ -384,7 +396,7 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
               {isBuffering && (
                 <div className="pointer-events-none absolute inset-0 animate-pulse bg-indigo-400/35" />
               )}
-              {currentTrack?.clip_segments &&
+              {!clipped && currentTrack?.clip_segments &&
                 currentTrack.clip_segments.length > 0 &&
                 effectiveDurationMs > 0 &&
                 currentTrack.clip_segments.map((seg, idx) => {
@@ -444,6 +456,13 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
             void ipcPlayerSetVolume(v);
           }}
           className="h-1 w-18 cursor-pointer accent-white"
+          onWheel={(e) => {
+            if (!e.deltaY) return;
+            const next = Math.max(0, Math.min(1, (muted ? 0 : volume) - Math.sign(e.deltaY)*0.03));
+            setVolume(next);
+            if (muted && next) { setMuted(false); void ipcPlayerSetMute(false); }
+            void ipcPlayerSetVolume(next);
+          }}
           aria-label="音量"
         />
         {onOpenClipEditor && (
