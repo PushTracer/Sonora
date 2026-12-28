@@ -3,19 +3,37 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 jobs:
   build:
-    if: github.ref_type == 'tag'
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    outputs:
+      tag: ${{ steps.source.outputs.tag }}
+      sha: ${{ steps.source.outputs.sha }}
     runs-on: macos-latest
     timeout-minutes: 50
     env:
       RUSTUP_TOOLCHAIN: stable
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
+      - name: Validate tag
+        run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - id: source
+        run: |
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -24,15 +42,29 @@ jobs:
         with:
           node-version: 22
       - run: npm --prefix apps/desktop/ui ci
-      - run: node apps/desktop/ui/scripts/verify-release.mjs
+      - run: node apps/desktop/ui/scripts/verify-release.mjs "$TAG"
       - run: npm --prefix apps/desktop/ui run build
+      # tauri-build checks only the global dependency table. Mirror the existing
+      # macOS feature there in this runner's checkout, preserving Cargo's feature set.
+      - name: Synchronize Tauri macOS features
+        shell: python3 {0}
+        run: |
+          from pathlib import Path
+          path = Path("apps/desktop/src-tauri/Cargo.toml")
+          manifest = path.read_text()
+          base = 'tauri = { version = "2", features = ["tray-icon"] }'
+          mac = '''[target.'cfg(target_os = "macos")'.dependencies]
+          tauri = { version = "2", features = ["macos-private-api"] }'''
+          if manifest.count(base) != 1 or mac not in manifest:
+              raise ValueError("Review Tauri feature declarations before packaging")
+          path.write_text(manifest.replace(base, base.replace('["tray-icon"]', '["tray-icon", "macos-private-api"]')))
       - run: cargo build --release --locked -p sonora-desktop
       - working-directory: apps/desktop/src-tauri
         run: node ../ui/node_modules/@tauri-apps/cli/tauri.js bundle --bundles app
       - name: Verify application and archive
         run: |
           test -x target/release/bundle/macos/Sonora.app/Contents/MacOS/sonora-desktop
-          version="${GITHUB_REF_NAME#v}"
+          version="${TAG#v}"
           archive="Sonora-$version-macos-$(uname -m).zip"
           test "$(plutil -extract CFBundleShortVersionString raw target/release/bundle/macos/Sonora.app/Contents/Info.plist)" = "$version"
           ditto -c -k --keepParent target/release/bundle/macos/Sonora.app "$archive"
@@ -57,13 +89,16 @@ jobs:
           name: sonora-app
       - name: Append to the matching published release
         env:
+          TAG: ${{ needs.build.outputs.tag }}
+          SOURCE_SHA: ${{ needs.build.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
+          tag="$TAG"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$SOURCE_SHA"
+          test "$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$SOURCE_SHA&per_page=1" --jq '.workflow_runs[0].conclusion')" = success
           for i in {1..40}; do
             if gh release view "$tag" --json isDraft --jq '.isDraft' | grep -qx false; then break; fi
             sleep 20
