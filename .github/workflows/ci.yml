@@ -80,7 +80,7 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-24.04, bundle: deb }
-          - { os: macos-15, bundle: app }
+          - { os: macos-latest, bundle: app }
           - { os: windows-latest, bundle: nsis }
     env:
       RUSTUP_TOOLCHAIN: stable
