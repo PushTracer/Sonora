@@ -231,6 +231,17 @@ fn normalize_subtitle_url(raw: &str) -> String {
 }
 
 impl BiliClient {
+    pub async fn chapter_marks(&self,bvid:&str,cid:i64)->Result<String,SonoraError>{
+        let data:serde_json::Value=self.get_wbi_json("https://api.bilibili.com/x/player/wbi/v2",vec![("bvid".into(),bvid.to_owned()),("cid".into(),cid.to_string())]).await?;
+        let mut out=String::new();
+        for item in data["view_points"].as_array().into_iter().flatten(){
+            if let (Some(start),Some(title))=(item["from"].as_u64(),item["content"].as_str()){
+                out.push_str(&format!("[{}:{:02}]{}\n",start/60,start%60,title));
+            }
+        }
+        Ok(out)
+    }
+
     /// Fetches Bilibili native CC subtitle track via `/x/player/wbi/v2` and converts it to LRC.
     pub async fn fetch_bili_cc_subtitle(
         &self,

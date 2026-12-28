@@ -500,6 +500,7 @@ impl FavSyncService {
             std::collections::HashMap::new();
 
         for (bvid, cid, mut track, playlist_ids, item_ids) in entries {
+            if bvid.starts_with("seg_") || bvid.starts_with("local_") { continue; }
             if let Some(ref rx) = cancel_rx {
                 if *rx.borrow() {
                     return Err(SonoraError::Cancelled);

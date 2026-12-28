@@ -1,3 +1,5 @@
+import {invoke} from "@tauri-apps/api/core";
+import {ReplacementSearch} from "./ReplacementSearch";
 import { Dialog } from "./Dialog";
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
@@ -89,6 +91,8 @@ export function LibraryMaintenanceModal({
     bvid: string;
     cid: number;
     title: string;
+    owner_name?:string;
+    duration_sec?:number;
   } | null>(null);
   const [replaceInput, setReplaceInput] = useState("");
   const [selectedNewCid, setSelectedNewCid] = useState<number | null>(null);
@@ -179,14 +183,14 @@ export function LibraryMaintenanceModal({
     }
   };
 
-  const handlePreviewReplace = async (explicitCid?: number | null) => {
-    if (!replaceTarget || !replaceInput.trim()) return;
+  const handlePreviewReplace = async (explicitCid?: number | null,input=replaceInput) => {
+    if (!replaceTarget || !input.trim()) return;
     setPreviewLoading(true);
     try {
       const preview = await ipcLibraryPreviewReplaceTrack(
         replaceTarget.bvid,
         replaceTarget.cid,
-        replaceInput.trim(),
+        input.trim(),
         explicitCid ?? null,
       );
       setReplacePreview(preview);
@@ -205,7 +209,7 @@ export function LibraryMaintenanceModal({
       const res = await ipcLibraryReplaceTrack(
         replaceTarget.bvid,
         replaceTarget.cid,
-        replaceInput.trim(),
+        replacePreview.new_track.bvid,
         selectedNewCid,
         migrateClips,
         migrateLyrics,
@@ -315,7 +319,7 @@ export function LibraryMaintenanceModal({
   };
 
   const openInvalidEntryForReplace = (entry: InvalidTrackEntry) => {
-    setReplaceTarget({ bvid: entry.bvid, cid: entry.cid, title: entry.title });
+    setReplaceTarget(entry);
     setReplaceInput("");
     setReplacePreview(null);
     setSelectedNewCid(null);
@@ -470,6 +474,7 @@ export function LibraryMaintenanceModal({
             <div className="min-h-0 flex-1 overflow-y-auto pr-1">
               {tab === "invalid" ? (
                 <div className="space-y-4">
+                  <button className="text-xs text-indigo-200" disabled={applyingReplace} onClick={()=>void invoke<number>("undo_replacement").then(n=>{setScanReport(null);setReplaceTarget(null);onLibraryChanged();onNotice("已撤销最近的替换，共 "+n+" 项")}).catch(onError)}>撤销最近一次替换</button>
                   {/* Scan controls */}
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
                     <div className="flex flex-wrap items-center gap-3 text-xs text-white/75">
@@ -538,10 +543,11 @@ export function LibraryMaintenanceModal({
                         </button>
                       </div>
 
+                      <ReplacementSearch key={replaceTarget.bvid+":"+replaceTarget.cid} old={replaceTarget} report={onError} pick={s=>{setReplaceInput(s);setReplacePreview(null);void handlePreviewReplace(null,s)}}/>
                       <div className="flex gap-2">
-                        <input
+                        <input disabled={previewLoading}
                           value={replaceInput}
-                          onChange={(e) => setReplaceInput(e.target.value)}
+                          onChange={(e) => {setReplacePreview(null);setReplaceInput(e.target.value)}}
                           placeholder="粘贴替代源 BV / av / 完整链接 / b23.tv（支持 ?p=N）…"
                           className="flex-1 rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white placeholder-white/35 outline-none focus:border-indigo-400"
                         />
@@ -582,6 +588,7 @@ export function LibraryMaintenanceModal({
                             </span>
                           </div>
 
+                          {Math.abs(replacePreview.duration_diff_sec)>5 && <p className="text-amber-200">时长偏差较大，建议替换后重新校准歌词和剪辑。</p>}
                           {replacePreview.page_out_of_range && replacePreview.page_warning && (
                             <div className="flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/15 px-2.5 py-1.5 text-[11px] text-amber-100">
                               <AlertTriangle size={12} />

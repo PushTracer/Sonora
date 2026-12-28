@@ -24,6 +24,9 @@ use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 pub mod backup;
 pub mod history;
 mod session;
+mod replacement;
+pub mod media;
+pub mod studio;
 
 pub const DEFAULT_LIBRARY_ID: &str = "default_library";
 pub const DEFAULT_LIBRARY_TITLE: &str = "自建曲库";
@@ -31,7 +34,7 @@ pub const OFFICIAL_THEME_SOURCE_ID: &str = "official-sonora-themes";
 pub const OFFICIAL_THEME_SOURCE_NAME: &str = "Sonora 官方社区主题库";
 pub const OFFICIAL_THEME_REGISTRY_URL: &str =
     "https://raw.githubusercontent.com/PushTracer/Sonora/main/themes/registry.json";
-pub const CURRENT_SCHEMA_VERSION: i64 = 5;
+pub const CURRENT_SCHEMA_VERSION: i64 = 6;
 const MAX_PRE_UPGRADE_BACKUPS: usize = 10;
 
 static ITEM_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -771,6 +774,16 @@ impl Database {
             self.apply_migration_v5(fail_on_version == Some(5)).await?;
         }
 
+        if current_version < 6 {
+            let mut tx=self.pool.begin().await.map_err(db_err)?;
+            sqlx::query("CREATE TABLE replacement_undo(id INTEGER PRIMARY KEY CHECK(id=1),old TEXT,new TEXT,cid INTEGER,items TEXT,prev TEXT,next TEXT)").execute(&mut *tx).await.map_err(db_err)?;
+            sqlx::query("CREATE TABLE local_media(bvid TEXT PRIMARY KEY REFERENCES tracks(bvid) ON DELETE CASCADE,root TEXT NOT NULL,path TEXT NOT NULL)").execute(&mut *tx).await.map_err(db_err)?;
+            sqlx::query("CREATE TABLE offline_links(bvid TEXT,cid INTEGER,local TEXT REFERENCES local_media(bvid) ON DELETE CASCADE,PRIMARY KEY(bvid,cid))").execute(&mut *tx).await.map_err(db_err)?;
+            sqlx::query("CREATE TABLE listening(bucket INTEGER NOT NULL,bvid TEXT NOT NULL,cid INTEGER NOT NULL,title TEXT NOT NULL,artist TEXT NOT NULL,played_us INTEGER NOT NULL,PRIMARY KEY(bucket,bvid,cid))").execute(&mut *tx).await.map_err(db_err)?;
+            if fail_on_version==Some(6){return Err(SonoraError::Database("injected migration failure v6".into()))}
+            Self::record_migration_tx(&mut tx,6,"006_library_and_listening").await?;
+            tx.commit().await.map_err(db_err)?;
+        }
         // Verify foreign key integrity after migration completes.
         self.check_foreign_keys().await?;
         Ok(())
@@ -2451,6 +2464,9 @@ impl Database {
         let _guard = self.playlist_write_lock.lock().await;
         let mut tx = self.pool.begin().await.map_err(db_err)?;
 
+        let before=replacement::snapshot(&mut tx,old_bvid,&new_track.bvid,new_cid).await?;
+        let items:Vec<(String,i64)>=sqlx::query_as("SELECT item_id,cid FROM local_playlist_items WHERE bvid=?1 AND (?2=0 OR cid=?2)").bind(old_bvid).bind(old_cid).fetch_all(&mut *tx).await.map_err(db_err)?;
+        if items.is_empty(){return Err(SonoraError::NotFound("待替换条目已变更".into()))}
         // 1. Upsert replacement track and its parts.
         let palette_json = new_track
             .palette
@@ -2812,6 +2828,8 @@ impl Database {
             }
         }
 
+        let after=replacement::snapshot(&mut tx,old_bvid,&new_track.bvid,new_cid).await?;
+        sqlx::query("INSERT OR REPLACE INTO replacement_undo VALUES(1,?,?,?,?,?,?)").bind(old_bvid).bind(&new_track.bvid).bind(new_cid).bind(serde_json::json!(items).to_string()).bind(serde_json::json!(before).to_string()).bind(serde_json::json!(after).to_string()).execute(&mut *tx).await.map_err(db_err)?;
         tx.commit().await.map_err(db_err)?;
 
         Ok(TrackReplacementResult {
@@ -8907,6 +8925,11 @@ mod tests {
         assert_eq!(migrated_draft.offset_ms, 500);
         let migrated_revs = db.list_lyrics_revisions("BV1ALIVE0002:222").await.unwrap();
         assert_eq!(migrated_revs.len(), 2);
+        assert_eq!(db.undo_replacement().await.unwrap(),2);
+        assert_eq!(db.get_local_playlist_items(DEFAULT_LIBRARY_ID).await.unwrap()[0].track.bvid,old_track.bvid);
+        assert!(db.get_track_clip_exact("BV1ALIVE0002",222).await.unwrap().is_none());
+        assert!(db.get_user_lyrics_draft("BV1ALIVE0002:222").await.unwrap().is_none());
+        assert!(db.undo_replacement().await.is_err());
     }
 
     #[tokio::test]

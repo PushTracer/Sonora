@@ -1,4 +1,5 @@
 pub mod lyrics;
+pub mod media;
 pub mod floating;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -386,6 +387,11 @@ pub async fn library_preview_replace_track(
         .fav_sync
         .preview_replace_track(&old_bvid, old_cid, &new_input, explicit_new_cid)
         .await
+}
+
+#[tauri::command]
+pub async fn undo_replacement(state:State<'_,AppState>)->Result<usize,SonoraError>{
+    state.db.undo_replacement().await
 }
 
 #[tauri::command]
@@ -1209,6 +1215,17 @@ pub async fn track_clip_get(
 }
 
 #[tauri::command]
+pub async fn split_album(state: State<'_, AppState>, bvid:String, title:String, cuts:Vec<sonora_store::db::studio::Cut>)->Result<LocalPlaylist,SonoraError>{
+    state.db.split_album(&bvid,title.trim(),cuts,now_secs()).await
+}
+
+#[tauri::command]
+pub async fn album_marks(state:State<'_,AppState>,bvid:String,cid:i64,subtitle:bool)->Result<String,SonoraError>{
+    if subtitle {return Ok(state.bili.fetch_bili_cc_subtitle(&bvid,cid).await?.unwrap_or_default())}
+    state.bili.chapter_marks(&bvid,cid).await
+}
+
+#[tauri::command]
 pub async fn track_clip_save(
     state: State<'_, AppState>,
     bvid: String,
@@ -1444,6 +1461,7 @@ pub async fn lyrics_get(
     }
 
     let now = now_secs();
+    if bvid.starts_with("local_") && !force { return Ok(LyricsEntry{track_key,source:"none".into(),format:"plain".into(),content:String::new(),offset_ms:0,updated_at:now}) }
     let (title, artist) = clean_music_title(&title,&owner_name);
     let duration = state.audio.snapshot().await.current_track
         .filter(|t| t.bvid==bvid && t.cid==cid).map_or(0,|t|t.duration_sec as i64);

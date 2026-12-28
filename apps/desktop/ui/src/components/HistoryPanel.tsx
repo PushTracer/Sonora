@@ -1,3 +1,4 @@
+import {ListeningReport} from "./ListeningReport";
 import { Feedback } from "./Dialog";
 import { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, Play, RefreshCw, Search } from "lucide-react";
@@ -51,6 +52,7 @@ export function HistoryPanel({ onPlay }: { onPlay: (entry: PlayHistoryEntry) => 
   const locked = busy || !!confirm;
   return (
     <section className="flex min-h-0 flex-1 flex-col gap-3 text-xs text-white/75">
+      <ListeningReport/>
       <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => {
         e.preventDefault();
         if (!locked) refresh();

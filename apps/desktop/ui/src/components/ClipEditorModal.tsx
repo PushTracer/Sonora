@@ -1,3 +1,4 @@
+import {AlbumTools} from "./AlbumTools";
 import { Dialog } from "./Dialog";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
@@ -37,6 +38,7 @@ interface ClipEditorModalProps {
   track: Track | PlayableTrack | null;
   cid: number;
   onClose: () => void;
+  onAlbum: (playlist:import("../lib/ipc").LocalPlaylist)=>void;
   onSaved: (bvid: string, hasClip: boolean, segments: TrackClipSegment[]) => void;
   onError: (err: unknown) => void;
 }
@@ -72,7 +74,7 @@ export function ClipEditorModal({
   track,
   cid,
   onClose,
-  onSaved,
+  onSaved,onAlbum,
   onError,
 }: ClipEditorModalProps) {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
@@ -498,7 +500,7 @@ export function ClipEditorModal({
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
             transition={SPRING_FLUID}
             onClick={(e) => e.stopPropagation()}
-            className="glass-dock flex w-full max-w-2xl flex-col overflow-hidden rounded-3xl p-6"
+            className="glass-dock flex w-full max-w-2xl max-h-[92vh] flex-col overflow-y-auto rounded-3xl p-6"
             style={{ background: "var(--surface-modal)" }}
           >
             {/* Header */}
@@ -738,6 +740,9 @@ export function ClipEditorModal({
                   </p>
                 </div>
 
+                {track.bvid.startsWith("BV") && <AlbumTools key={track.bvid+":"+activeCid} track={toPlayable(track,activeCid)}
+                   segments={parsedSegments} report={onError} locate={ensurePlayingForLocate} onAlbum={p=>{onClose();onAlbum(p)}}
+                   apply={rows=>setSegments(rows.map(s=>({id:nextIdRef.current++,startText:String(s.start_ms/1000),endText:String(s.end_ms/1000)})))}/>}
                 {/* Editable kept segments list */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between px-1 text-[11px] text-white/55 tabular-nums">

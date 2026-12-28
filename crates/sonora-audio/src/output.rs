@@ -22,6 +22,7 @@ pub struct RealtimeFlags {
     pub is_playing: AtomicBool,
     pub active_generation: AtomicU64,
     pub played_frames: AtomicU64,
+    pub listen_frames: AtomicU64,
     pub underrun_events: AtomicU64,
     pub underrun_count: AtomicU64,
     pub draining_eof: AtomicBool,
@@ -36,6 +37,7 @@ impl Default for RealtimeFlags {
             is_playing: AtomicBool::new(false),
             active_generation: AtomicU64::new(1),
             played_frames: AtomicU64::new(0),
+            listen_frames: AtomicU64::new(0),
             underrun_events: AtomicU64::new(0),
             underrun_count: AtomicU64::new(0),
             draining_eof: AtomicBool::new(false),
@@ -408,6 +410,7 @@ impl CallbackState {
                     self.last_r = frame.r;
                     self.fade_step = 0;
                     self.flags.played_frames.fetch_add(1, Ordering::Relaxed);
+                    self.flags.listen_frames.fetch_add(1,Ordering::Relaxed);
                     return (frame.l, frame.r);
                 }
                 Err(_) => {
@@ -658,6 +661,7 @@ mod tests {
         assert_eq!(flags.underrun_count.load(Ordering::Relaxed), 0);
 
         // Now simulate normal playback underrun (draining_eof = false, ring empty):
+        assert_eq!(flags.listen_frames.load(Ordering::Relaxed),80);
         // underrun_count increments while played_frames stays strictly frozen!
         flags.draining_eof.store(false, Ordering::Release);
         flags.eof_drained.store(false, Ordering::Release);

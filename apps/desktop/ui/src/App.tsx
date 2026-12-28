@@ -1677,6 +1677,7 @@ export function App() {
         track={clipTarget?.track ?? null}
         cid={clipTarget?.cid ?? 0}
         onClose={() => setClipTarget(null)}
+        onAlbum={p=>void handleImported(p).catch(showError)}
         onSaved={(_bvid, hasClip) => {
           void ipcTrackClipListBvids().then((bvids) => setClippedBvids(new Set(bvids)));
           showToast(hasClip ? "已保存时间码截取，下次播放将自动生效" : "已清除所选作用域的时间码截取");

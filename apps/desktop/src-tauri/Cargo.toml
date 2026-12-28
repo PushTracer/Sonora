@@ -33,6 +33,9 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
 sysinfo.workspace = true
+rfd = "0.15"
+symphonia.workspace = true
+sha2 = "0.10"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

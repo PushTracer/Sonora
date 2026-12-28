@@ -151,6 +151,21 @@ struct BiliStreamResolver {
 }
 
 impl StreamResolver for BiliStreamResolver {
+    fn listen(&self,track:sonora_shared::PlayableTrack,ts:i64,us:i64){
+        let db=self.db.clone();
+        tauri::async_runtime::spawn(async move{
+            if db.record_listen(&track,ts,us).await.is_err(){tracing::warn!("could not save playback duration")}
+        });
+    }
+    fn local_file(&self,id:String,cid:i64)->Pin<Box<dyn Future<Output=Option<std::fs::File>>+Send>>{
+        let db=self.db.clone();
+        Box::pin(async move{
+            let (root,path)=db.audio_location(&id,cid).await.ok()??;
+            let path=tokio::fs::canonicalize(path).await.ok()?;
+            if !path.starts_with(root){return None}
+            Some(tokio::fs::File::open(path).await.ok()?.into_std().await)
+        })
+    }
     fn resolve_cid(
         &self,
         bvid: String,
@@ -215,7 +230,7 @@ impl StreamResolver for BiliStreamResolver {
                 });
                 first_cid
             };
-            client.get_playurl(&bvid, resolved_cid, pref).await
+            client.get_playurl(sonora_store::db::studio::source_bv(&bvid), resolved_cid, pref).await
         })
     }
 
@@ -923,6 +938,7 @@ pub fn run() {
             commands::library_scan_invalid_tracks,
             commands::library_preview_replace_track,
             commands::library_replace_track,
+            commands::undo_replacement,
             commands::playlist_list,
             commands::playlist_create,
             commands::playlist_get_items,
@@ -981,6 +997,12 @@ pub fn run() {
             commands::player_set_clip_bypass,
             commands::track_clip_get,
             commands::track_clip_save,
+            commands::split_album,
+            commands::media::scan_audio,
+            commands::media::listening_report,
+            commands::media::offline_choices,
+            commands::media::link_offline,
+            commands::album_marks,
             commands::track_clip_delete,
             commands::track_clip_list_bvids,
             commands::player_get_snapshot,

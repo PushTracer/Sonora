@@ -29,6 +29,8 @@ use crate::source::{
 
 /// Decouples `sonora-audio` from `sonora-bili` so the audio engine remains independently testable.
 pub trait StreamResolver: Send + Sync + 'static {
+    fn listen(&self,_track:PlayableTrack,_timestamp:i64,_us:i64){}
+    fn local_file(&self,_id:String,_cid:i64)->Pin<Box<dyn Future<Output=Option<std::fs::File>>+Send>>{ Box::pin(async{None}) }
     /// Resolves the real `cid` for a video when `cid <= 0` so clip loading, cache keys,
     /// playback snapshots, history, and SMTC all share the exact resolved part identity.
     fn resolve_cid(
@@ -779,6 +781,17 @@ impl WorkerState {
         }
     }
 
+    fn record_consumption(&self,shared:&WorkerShared,force:bool){
+        let Some(out)=&self.output else{return};
+        let rate=out.sample_rate.max(1) as u64;
+        if !force && out.flags.listen_frames.load(Ordering::Relaxed)<rate{return}
+        let frames=out.flags.listen_frames.swap(0,Ordering::Relaxed);
+        if frames==0{return}
+        if let Some(p)=self.current.as_ref(){
+            shared.resolver.listen(p.track.clone(),unix_now_secs(),(frames*1_000_000/rate) as i64);
+        }
+    }
+
     fn current_live_pos_ms(&self, shared: &WorkerShared) -> u64 {
         if let Some(ref out) = self.output {
             let played = out.flags.played_frames.load(Ordering::Relaxed);
@@ -1165,6 +1178,7 @@ impl WorkerState {
                 self.base_pos_ms = effective_start_ms;
                 self.queue.sync_current_track_identity(&p.track);
         shared.publish_queue_state(&self.queue);
+        self.record_consumption(shared,true);
         self.current = Some(p);
                 self.track_dsp = None;
                 self.active_crossfade = None;
@@ -1240,6 +1254,7 @@ impl WorkerState {
         }
         self.queue.sync_current_track_identity(&p.track);
         shared.publish_queue_state(&self.queue);
+        self.record_consumption(shared,true);
         self.current = Some(p);
         let snap = self.make_snapshot(
             target_state,
@@ -1541,6 +1556,7 @@ fn decode_worker_loop(
     let mut last_prewarm_failure: Option<Instant> = None;
 
     loop {
+        st.record_consumption(&shared,cmd_rx.is_closed());
         if cmd_rx.is_closed() && cmd_rx.is_empty() {
             st.cancel_pending_load();
             st.invalidate_prewarm();
@@ -1552,6 +1568,7 @@ fn decode_worker_loop(
         // 1. Drain pending commands, coalescing rapid Seek drags to the latest target (A01).
         let mut coalesced_seek: Option<u64> = None;
         while let Ok(cmd) = cmd_rx.try_recv() {
+            st.record_consumption(&shared,true);
             if matches!(&cmd, AudioCommand::SetClipBypass {bypass:true,..} | AudioCommand::RestoreSession(_)) {
                 st.practice = None;
             }
@@ -2953,6 +2970,7 @@ fn decode_worker_loop(
                             });
                         }
                         let started_track = xf.next.track.clone();
+                        st.record_consumption(&shared,true);
                         st.current = Some(xf.next);
                         st.track_started_emitted = true;
                         let snap = st.make_snapshot(
@@ -3283,6 +3301,12 @@ mod tests {
     }
 
     impl StreamResolver for ScenarioResolver {
+        fn local_file(&self,id:String,_cid:i64)->Pin<Box<dyn Future<Output=Option<std::fs::File>>+Send>>{
+            let path=self.corrupt_url.clone();
+            Box::pin(async move{
+                if id.starts_with("local_") || id=="BV1_NOQUAL" {std::fs::File::open(path).ok()}else{None}
+            })
+        }
         fn resolve(
             &self,
             bvid: String,
@@ -3414,6 +3438,27 @@ mod tests {
             }
         }
         None
+    }
+
+    #[tokio::test]
+    async fn s04_file_remote_and_offline_fallback(){
+        let dir=std::env::temp_dir().join(format!("sonora_s04_{}",std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file=dir.join("sample.flac");
+        let bytes=crate::decoder::make_test_flac_stream(40,1);
+        std::fs::write(&file,&bytes).unwrap();
+        let resolver=Arc::new(ScenarioResolver{good_url:spawn_static_audio_server(bytes).await,corrupt_url:file.to_string_lossy().into_owned(),fail_bvid_once:Arc::default()});
+        let engine=test_engine(dir.clone(),resolver);
+        let mut rx=engine.subscribe_events();
+        let ids=["local_test","BV1_VALID","BV1_NOQUAL"];
+        engine.send_command(AudioCommand::PlayQueue{tracks:ids.iter().map(|id|mk_track(id,1)).collect(),start_index:0,quality_pref:AudioQualityPref::AutoMax}).await.unwrap();
+        for (index,id) in ids.into_iter().enumerate(){
+            if index>0{engine.send_command(AudioCommand::Next).await.unwrap()}
+            wait_for_snapshot(&mut rx,|s|s.state==PlaybackState::Playing && s.current_track.as_ref().is_some_and(|t|t.bvid==id),3000).await.expect(id);
+        }
+        engine.send_command(AudioCommand::Stop).await.unwrap();
+        drop(engine);
+        let _=std::fs::remove_file(file);
     }
 
     #[tokio::test]

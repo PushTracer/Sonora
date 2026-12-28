@@ -1,3 +1,5 @@
+import {invoke} from "@tauri-apps/api/core";
+import {ipcPlaylistList} from "../lib/ipc";
 import { Dialog } from "./Dialog";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -82,6 +84,7 @@ export function ImportModal({
   const [targetPlaylistId, setTargetPlaylistId] = useState<string>("");
   const [newPlaylistTitle, setNewPlaylistTitle] = useState("");
   const [alsoAddToDefault, setAlsoAddToDefault] = useState(true);
+  const [scan,setScan]=useState("");
   const [importing, setImporting] = useState(false);
 
   // Manual tab state
@@ -497,6 +500,7 @@ export function ImportModal({
             className="glass-dock flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl p-6"
             style={{ background: "var(--surface-modal)" }}
           >
+            {scan && <p role="status" className="mb-3 text-xs text-indigo-200">{scan}</p>}
             {/* Header + tabs */}
             <div className="mb-4 flex items-center justify-between gap-4">
               <div className="flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] p-1">
@@ -518,6 +522,17 @@ export function ImportModal({
                 >
                   从 B 站收藏夹挑选
                 </button>
+                <button disabled={importing} className="rounded-full px-3 py-1.5 text-xs hover:bg-white/10" onClick={async()=>{
+                  setImporting(true);setScan("选择目录后将扫描音频并加入自建曲库…");
+                  try{
+                    const result=await invoke<number[]|null>("scan_audio");
+                    if(!result){setScan("");return}
+                    const [added,moved,duplicates,skipped]=result;
+                    setScan(`本地音乐 · 导入 ${added} 首，更新路径 ${moved} 个，重复 ${duplicates} 首，跳过 ${skipped} 个。移动文件后可重新扫描。`);
+                    const list=(await ipcPlaylistList()).find(p=>p.id==="default_library");
+                    if(list)onImported(list);
+                  }catch(e){onError(e);setScan("")}finally{setImporting(false)}
+                }}>本地目录</button>
               </div>
               <button
                 type="button"
