@@ -10,6 +10,10 @@ use url::Url;
 use crate::client::{now_unix_secs, BiliClient, BiliCredentials, BiliEnvelope, WbiKeys};
 
 #[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "One result per login poll, returned directly to the caller"
+)]
 pub enum QrPollOutcome {
     Waiting,
     Scanned,
@@ -37,7 +41,11 @@ struct QrPollData {
 
 #[derive(Debug, Deserialize)]
 struct NavData {
-    #[serde(rename = "isLogin", default, deserialize_with = "crate::client::null_default")]
+    #[serde(
+        rename = "isLogin",
+        default,
+        deserialize_with = "crate::client::null_default"
+    )]
     is_login: bool,
     #[serde(default, deserialize_with = "crate::client::null_default")]
     mid: i64,
@@ -45,9 +53,17 @@ struct NavData {
     uname: String,
     #[serde(default, deserialize_with = "crate::client::null_default")]
     face: String,
-    #[serde(rename = "vipStatus", default, deserialize_with = "crate::client::null_default")]
+    #[serde(
+        rename = "vipStatus",
+        default,
+        deserialize_with = "crate::client::null_default"
+    )]
     vip_status: i32,
-    #[serde(rename = "vipType", default, deserialize_with = "crate::client::null_default")]
+    #[serde(
+        rename = "vipType",
+        default,
+        deserialize_with = "crate::client::null_default"
+    )]
     vip_type: i32,
     #[serde(default)]
     vip_label: Option<VipLabelData>,
@@ -117,10 +133,9 @@ impl BiliClient {
             )));
         }
 
-        let env: BiliEnvelope<QrPollData> = resp
-            .json()
-            .await
-            .map_err(|e| SonoraError::Network(format!("invalid QR poll JSON: {}", e.without_url())))?;
+        let env: BiliEnvelope<QrPollData> = resp.json().await.map_err(|e| {
+            SonoraError::Network(format!("invalid QR poll JSON: {}", e.without_url()))
+        })?;
         if env.code != 0 {
             return Err(SonoraError::Api {
                 code: env.code,
@@ -184,7 +199,8 @@ impl BiliClient {
         };
 
         let wbi_keys = if let Some(wbi) = data.wbi_img {
-            self.set_wbi_keys_from_urls(&wbi.img_url, &wbi.sub_url).await
+            self.set_wbi_keys_from_urls(&wbi.img_url, &wbi.sub_url)
+                .await
         } else {
             None
         };

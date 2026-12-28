@@ -1,6 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-use std::{collections::HashMap, sync::{Arc, Mutex}, time::{Duration, Instant}};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use sonora_shared::{CacheStats, SonoraError};
 
@@ -51,8 +55,12 @@ impl Usage {
         } else {
             (&mut stats.cover_bytes, &mut stats.cover_entries)
         };
-        *size = size.saturating_sub(previous.unwrap_or(0)).saturating_add(bytes);
-        if previous.is_none() { *count += 1; }
+        *size = size
+            .saturating_sub(previous.unwrap_or(0))
+            .saturating_add(bytes);
+        if previous.is_none() {
+            *count += 1;
+        }
     }
 }
 
@@ -96,10 +104,7 @@ impl CacheManager {
                 .custom_covers_dir
                 .join(format!("{safe_hex}_{}.webp", size.suffix()));
         }
-        let safe_hash: String = hash
-            .chars()
-            .filter(|c| c.is_ascii_hexdigit())
-            .collect();
+        let safe_hash: String = hash.chars().filter(|c| c.is_ascii_hexdigit()).collect();
         self.covers_dir
             .join(format!("{safe_hash}_{}.webp", size.suffix()))
     }
@@ -119,7 +124,11 @@ impl CacheManager {
                 return Ok(snapshot.stats.clone());
             }
         }
-        let mut snapshot = Usage { stats: CacheStats::default(), sizes: HashMap::new(), refreshed: Instant::now() };
+        let mut snapshot = Usage {
+            stats: CacheStats::default(),
+            sizes: HashMap::new(),
+            refreshed: Instant::now(),
+        };
         for dir in [&self.audio_dir, &self.covers_dir] {
             let entries = std::fs::read_dir(dir).map_err(|e| SonoraError::Cache(e.to_string()))?;
             for entry in entries.flatten() {
@@ -136,8 +145,15 @@ impl CacheManager {
     }
 
     pub fn track_file(&self, path: PathBuf) {
-        if path.parent() != Some(self.audio_dir()) && path.parent() != Some(self.covers_dir()) { return; }
-        if let Some(snapshot) = self.usage.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        if path.parent() != Some(self.audio_dir()) && path.parent() != Some(self.covers_dir()) {
+            return;
+        }
+        if let Some(snapshot) = self
+            .usage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
             if let Ok(meta) = path.metadata() {
                 let audio = path.parent() == Some(self.audio_dir());
                 snapshot.record(path, meta.len(), audio);
@@ -152,7 +168,9 @@ impl CacheManager {
     /// Evicts oldest cover files by modification time until total size <= `max_bytes`.
     pub fn evict_covers_lru(&self, max_bytes: u64) -> Result<u64, SonoraError> {
         let n = evict_dir_lru(&self.covers_dir, max_bytes)?;
-        if n > 0 { self.invalidate_stats(); }
+        if n > 0 {
+            self.invalidate_stats();
+        }
         Ok(n)
     }
 
@@ -215,12 +233,22 @@ fn clear_dir_files(dir: &Path, protected: &[String]) -> Result<(), SonoraError> 
         .map_err(|e| SonoraError::Cache(format!("failed to read cache dir: {e}")))?;
     let mut failed = 0usize;
     let mut last_err: Option<String> = None;
-    let keep: Vec<_> = protected.iter().map(|key| {
-        let safe: String = key.chars().map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }
-        }).collect();
-        dir.join(format!("{safe}.m4s"))
-    }).collect();
+    let keep: Vec<_> = protected
+        .iter()
+        .map(|key| {
+            let safe: String = key
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            dir.join(format!("{safe}.m4s"))
+        })
+        .collect();
     for entry in entries {
         let entry = entry.map_err(|e| SonoraError::Cache(e.to_string()))?;
         let path = entry.path();
@@ -287,7 +315,7 @@ mod tests {
         let custom = manager.cover_path("c_abcd", CoverSize::Thumb256);
         let active = manager.audio_dir().join("BV1_A_12.m4s");
         let idle = manager.audio_dir().join("BV2.m4s");
-        for p in [&custom,&active,&idle] {
+        for p in [&custom, &active, &idle] {
             std::fs::write(p, b"test").unwrap();
         }
         manager.clear_audio_except(&["BV1_A:12".into()]).unwrap();

@@ -37,5 +37,8 @@ rfd = "0.15"
 symphonia.workspace = true
 sha2 = "0.10"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+tauri = { version = "2", features = ["macos-private-api"] }
+
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

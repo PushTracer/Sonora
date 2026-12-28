@@ -235,9 +235,13 @@ impl TrackDsp {
         self.resample_in_l.clear();
         self.resample_in_r.clear();
         if self.src_rate != self.dst_rate && self.src_rate > 0 && self.dst_rate > 0 {
-            self.resampler =
-                FftFixedInOut::<f32>::new(self.src_rate as usize, self.dst_rate as usize, RESAMPLE_CHUNK, 2)
-                    .ok();
+            self.resampler = FftFixedInOut::<f32>::new(
+                self.src_rate as usize,
+                self.dst_rate as usize,
+                RESAMPLE_CHUNK,
+                2,
+            )
+            .ok();
         }
         let out_sr = self.dst_rate.max(8000);
         let (eq_l, eq_r) = build_eq_filters(out_sr, &self.eq_settings);
@@ -252,7 +256,7 @@ impl TrackDsp {
     pub fn process_track(&mut self, input: &[f32], out: &mut Vec<f32>) {
         out.clear();
         if self.resampler.is_some() {
-            for frame in input.chunks_exact(2) {
+            for frame in input.as_chunks::<2>().0 {
                 self.resample_in_l.push(frame[0]);
                 self.resample_in_r.push(frame[1]);
             }
@@ -339,7 +343,7 @@ impl TrackDsp {
         // ~250ms smooth slew for uncached live convergence (zero pumping once cached/static).
         let slew_coeff = 1.0 / (self.dst_rate.max(8000) as f32 * 0.25);
 
-        for frame in out.chunks_exact_mut(2) {
+        for frame in out.as_chunks_mut::<2>().0 {
             let mut l = frame[0];
             let mut r = frame[1];
 
@@ -421,7 +425,7 @@ impl MasterOutputDsp {
         // ~12ms anti-pop exponential smoothing coefficient.
         let ramp_coeff = 1.0 / (self.dst_rate as f32 * 0.012);
 
-        for frame in samples.chunks_exact_mut(2) {
+        for frame in samples.as_chunks_mut::<2>().0 {
             self.current_volume_gain += (target_gain - self.current_volume_gain) * ramp_coeff;
             if target_gain == 0.0 && self.current_volume_gain < 1e-6 {
                 self.current_volume_gain = 0.0;
@@ -536,14 +540,20 @@ impl CrossfadeMixer {
             let (out_g, in_g) = equal_power_gains(t);
 
             let (cl, cr) = if self.cur_rem.len() >= 2 {
-                (self.cur_rem.pop_front().unwrap(), self.cur_rem.pop_front().unwrap())
+                (
+                    self.cur_rem.pop_front().unwrap(),
+                    self.cur_rem.pop_front().unwrap(),
+                )
             } else {
                 (0.0, 0.0)
             };
 
             let (nl, nr) = if self.next_rem.len() >= 2 {
                 self.incoming_consumed_frames += 1;
-                (self.next_rem.pop_front().unwrap(), self.next_rem.pop_front().unwrap())
+                (
+                    self.next_rem.pop_front().unwrap(),
+                    self.next_rem.pop_front().unwrap(),
+                )
             } else {
                 (0.0, 0.0)
             };
@@ -625,7 +635,10 @@ impl DspChain {
 fn build_eq_filters(
     sample_rate: u32,
     eq: &EqSettings,
-) -> (Vec<DirectForm2Transposed<f32>>, Vec<DirectForm2Transposed<f32>>) {
+) -> (
+    Vec<DirectForm2Transposed<f32>>,
+    Vec<DirectForm2Transposed<f32>>,
+) {
     let mut left = Vec::with_capacity(10);
     let mut right = Vec::with_capacity(10);
     let sr = sample_rate as f32;
@@ -692,8 +705,8 @@ mod tests {
             Some((self.total_frames as u128 * 1000 / self.sr as u128) as u64)
         }
         fn seek_ms(&mut self, position_ms: u64) -> Result<(), SonoraError> {
-            self.pos_frames = (((self.sr as u128 * position_ms as u128) / 1000) as usize)
-                .min(self.total_frames);
+            self.pos_frames =
+                (((self.sr as u128 * position_ms as u128) / 1000) as usize).min(self.total_frames);
             Ok(())
         }
         fn decode_stereo_f32(&mut self, out: &mut Vec<f32>) -> Result<DecodeStatus, SonoraError> {
@@ -742,9 +755,11 @@ mod tests {
 
     #[test]
     fn eq_and_loudness_norm_process_without_nan() {
-        let mut eq = EqSettings::default();
-        eq.enabled = true;
-        eq.preamp_db = 2.0;
+        let mut eq = EqSettings {
+            enabled: true,
+            preamp_db: 2.0,
+            ..EqSettings::default()
+        };
         eq.bands[2].gain_db = 6.0;
         let mut dsp = DspChain::new(44_100, 48_000, eq, true, 0.9);
         assert!(!dsp.is_passthrough());
@@ -832,7 +847,11 @@ mod tests {
         // Every sample finite and strictly bounded by [-1.0, 1.0].
         assert!(all_mixed.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
         // Start of fade is dominated by outgoing (+0.85), end of fade dominated by incoming (-0.85).
-        assert!(all_mixed[0] > 0.7, "expected positive start sample, got {}", all_mixed[0]);
+        assert!(
+            all_mixed[0] > 0.7,
+            "expected positive start sample, got {}",
+            all_mixed[0]
+        );
         let last = all_mixed[all_mixed.len() - 2];
         assert!(last < -0.7, "expected negative end sample, got {last}");
 

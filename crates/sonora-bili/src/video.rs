@@ -136,7 +136,10 @@ impl BiliClient {
         Ok((track, parts))
     }
 
-    pub async fn get_video_view_by_aid(&self, aid: i64) -> Result<(Track, Vec<TrackPart>), SonoraError> {
+    pub async fn get_video_view_by_aid(
+        &self,
+        aid: i64,
+    ) -> Result<(Track, Vec<TrackPart>), SonoraError> {
         let url = self.api_url(&format!("/x/web-interface/view?aid={aid}"));
         let data: ViewData = self.get_json(&url).await?;
         let now = now_unix_secs() as i64;
@@ -179,7 +182,10 @@ impl BiliClient {
             ("page".into(), page.max(1).to_string()),
         ];
         let data: SearchData = self
-            .get_wbi_json("https://api.bilibili.com/x/web-interface/wbi/search/type", params)
+            .get_wbi_json(
+                "https://api.bilibili.com/x/web-interface/wbi/search/type",
+                params,
+            )
             .await?;
         let now = now_unix_secs() as i64;
         let items: Vec<Track> = data
@@ -221,7 +227,9 @@ impl BiliClient {
     pub async fn resolve_bili_input(&self, input: &str) -> Result<ResolvedBiliInput, SonoraError> {
         let trimmed = input.trim();
         if trimmed.is_empty() {
-            return Err(SonoraError::InvalidInput("请输入有效的 B 站链接或 BV/AV 号".into()));
+            return Err(SonoraError::InvalidInput(
+                "请输入有效的 B 站链接或 BV/AV 号".into(),
+            ));
         }
         if let Some(parsed) = parse_bili_input(trimmed) {
             return Ok(parsed);
@@ -257,7 +265,9 @@ impl BiliClient {
                 return Ok(with_fallback_page(parsed, fallback_page));
             }
         }
-        Err(SonoraError::InvalidInput("短链跳转目标不是有效的 B 站视频地址".into()))
+        Err(SonoraError::InvalidInput(
+            "短链跳转目标不是有效的 B 站视频地址".into(),
+        ))
     }
 
     /// Unified resolution pipeline for BV, AV, full URLs, and `b23.tv` short links:
@@ -305,12 +315,17 @@ fn with_fallback_page(parsed: ResolvedBiliInput, fallback_page: Option<u32>) -> 
 pub fn extract_b23_short_url(input: &str) -> Option<(String, Option<u32>)> {
     static CAND_RE: OnceLock<Regex> = OnceLock::new();
     let re = CAND_RE.get_or_init(|| {
-        Regex::new(r"(?i)(?:https?://)?[0-9A-Za-z.-]+\.[A-Za-z]{2,}/[0-9A-Za-z._~:/?#\[\]@!$&'()*+,;=%-]+")
-            .unwrap()
+        Regex::new(
+            r"(?i)(?:https?://)?[0-9A-Za-z.-]+\.[A-Za-z]{2,}/[0-9A-Za-z._~:/?#\[\]@!$&'()*+,;=%-]+",
+        )
+        .unwrap()
     });
     for m in re.find_iter(input.trim()) {
         let raw = m.as_str().trim_end_matches(|c: char| {
-            matches!(c, ')' | ']' | '》' | '】' | ',' | '，' | ';' | '；' | '.' | '。')
+            matches!(
+                c,
+                ')' | ']' | '》' | '】' | ',' | '，' | ';' | '；' | '.' | '。'
+            )
         });
         let normalized = if raw.starts_with("http://") || raw.starts_with("https://") {
             raw.to_string()
@@ -422,7 +437,10 @@ pub fn parse_bili_input(input: &str) -> Option<ResolvedBiliInput> {
     if let Some(u) = Url::parse(trimmed).ok().or_else(|| {
         let m = url_re.find(trimmed)?;
         let raw = m.as_str().trim_end_matches(|c: char| {
-            matches!(c, ')' | ']' | '》' | '】' | ',' | '，' | ';' | '；' | '.' | '。')
+            matches!(
+                c,
+                ')' | ']' | '》' | '】' | ',' | '，' | ';' | '；' | '.' | '。'
+            )
         });
         let candidate = if raw.starts_with("http://") || raw.starts_with("https://") {
             raw.to_string()
@@ -433,7 +451,10 @@ pub fn parse_bili_input(input: &str) -> Option<ResolvedBiliInput> {
     }) {
         url_page = extract_page_from_url(&u);
         // Check `?bvid=BV...` or `?aid=123` query parameters as well as path.
-        if let Some((_, q_bvid)) = u.query_pairs().find(|(k, _)| k.eq_ignore_ascii_case("bvid")) {
+        if let Some((_, q_bvid)) = u
+            .query_pairs()
+            .find(|(k, _)| k.eq_ignore_ascii_case("bvid"))
+        {
             let bv_re = BV_RE.get_or_init(|| Regex::new(r"(?i)\b(BV[0-9A-Za-z]{10})\b").unwrap());
             if let Some(cap) = bv_re.captures(&q_bvid) {
                 let bvid = normalize_bvid(&cap[1]);
@@ -456,8 +477,8 @@ pub fn parse_bili_input(input: &str) -> Option<ResolvedBiliInput> {
     }
 
     // 2. Fallback inline page syntax (e.g. `BV1xx411c7mD?p=3`, `av170001 p=2`, `BV1xx411c7mD P3`).
-    let page_inline_re = PAGE_INLINE_RE
-        .get_or_init(|| Regex::new(r"(?i)(?:[?&]p=|\bp=|\bp)(\-?\d+)\b").unwrap());
+    let page_inline_re =
+        PAGE_INLINE_RE.get_or_init(|| Regex::new(r"(?i)(?:[?&]p=|\bp=|\bp)(\-?\d+)\b").unwrap());
     let page = url_page.or_else(|| {
         page_inline_re
             .captures(trimmed)
@@ -608,7 +629,9 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_bili_input("【神曲现场】https://www.bilibili.com/video/BV1GJ411x7h7?p=5 快来听！"),
+            parse_bili_input(
+                "【神曲现场】https://www.bilibili.com/video/BV1GJ411x7h7?p=5 快来听！"
+            ),
             Some(ResolvedBiliInput::Bvid {
                 bvid: "BV1GJ411x7h7".into(),
                 page: Some(5),
@@ -707,7 +730,8 @@ mod tests {
                     );
                     let _ = socket.write_all(resp.as_bytes()).await;
                 } else {
-                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK";
+                    let resp =
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK";
                     let _ = socket.write_all(resp.as_bytes()).await;
                 }
             }

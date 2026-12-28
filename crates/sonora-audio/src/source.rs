@@ -105,9 +105,7 @@ type InFlightMap = Arc<Mutex<HashMap<usize, watch::Receiver<Option<InFlightResul
 fn sonora_to_io_error(err: SonoraError) -> std::io::Error {
     let kind = match &err {
         SonoraError::AuthRequired | SonoraError::QrExpired => std::io::ErrorKind::PermissionDenied,
-        SonoraError::Api { code, .. }
-            if matches!(*code, -101 | -111 | -401 | -403 | 401 | 403) =>
-        {
+        SonoraError::Api { code, .. } if matches!(*code, -101 | -111 | -401 | -403 | 401 | 403) => {
             std::io::ErrorKind::PermissionDenied
         }
         SonoraError::Decode(_) | SonoraError::NotFound(_) => std::io::ErrorKind::InvalidData,
@@ -134,7 +132,9 @@ struct CacheLease {
 
 impl CacheLease {
     fn acquire(keys: Arc<Mutex<HashMap<String, usize>>>, key: String) -> Result<Self, SonoraError> {
-        let mut counts = keys.lock().map_err(|_| SonoraError::Cache("缓存占用状态不可用".into()))?;
+        let mut counts = keys
+            .lock()
+            .map_err(|_| SonoraError::Cache("缓存占用状态不可用".into()))?;
         *counts.entry(key.clone()).or_default() += 1;
         drop(counts);
         Ok(Self { keys, key })
@@ -238,14 +238,15 @@ impl ChunkedHttpSource {
             .collect();
         let cache_path = config.cache_dir.join(format!("{safe_name}.m4s"));
 
-        let lease = config.protected_keys.clone()
-            .map(|keys| CacheLease::acquire(keys, config.cache_key.clone())).transpose()?;
+        let lease = config
+            .protected_keys
+            .clone()
+            .map(|keys| CacheLease::acquire(keys, config.cache_key.clone()))
+            .transpose()?;
 
         let urls = Arc::new(Mutex::new(config.urls));
         let refresh_lock = Arc::new(tokio::sync::Mutex::new(()));
-        let source_cancel = config
-            .cancel_token
-            .unwrap_or_else(CancellationToken::new);
+        let source_cancel = config.cancel_token.unwrap_or_default();
         let retry_base_delay_ms = if config.retry_base_delay_ms == 0 {
             1
         } else {
@@ -257,7 +258,10 @@ impl ChunkedHttpSource {
             None
         } else {
             match &config.cache_index {
-                Some(idx) => runtime.block_on(idx.load_entry(&config.cache_key)).ok().flatten(),
+                Some(idx) => runtime
+                    .block_on(idx.load_entry(&config.cache_key))
+                    .ok()
+                    .flatten(),
                 None => None,
             }
         };
@@ -271,7 +275,7 @@ impl ChunkedHttpSource {
             let saved_total = entry.total_bytes.max(0) as u64;
             let expected_chunks =
                 ((saved_total as usize).saturating_add(CHUNK_SIZE_BYTES - 1)) / CHUNK_SIZE_BYTES;
-            let expected_bm_bytes = (expected_chunks + 7) / 8;
+            let expected_bm_bytes = expected_chunks.div_ceil(8);
             let disk_ok = cache_path.exists()
                 && std::fs::metadata(&cache_path)
                     .map(|m| m.is_file() && m.len() > 0 && m.len() <= saved_total)
@@ -358,14 +362,16 @@ impl ChunkedHttpSource {
             }
             total_len = resp.total_len;
             resource_etag = resp.etag;
-            let chunk_count = ((total_len as usize) + CHUNK_SIZE_BYTES - 1) / CHUNK_SIZE_BYTES;
+            let chunk_count = (total_len as usize).div_ceil(CHUNK_SIZE_BYTES);
             let file = OpenOptions::new()
                 .create(true)
                 .read(true)
                 .write(true)
                 .truncate(true)
                 .open(&cache_path)
-                .map_err(|e| SonoraError::Cache(format!("failed to open sparse cache file: {e}")))?;
+                .map_err(|e| {
+                    SonoraError::Cache(format!("failed to open sparse cache file: {e}"))
+                })?;
             initial_chunk0 = Some(resp.bytes);
             (file, vec![false; chunk_count], chunk_count)
         };
@@ -511,11 +517,18 @@ impl ChunkedHttpSource {
         }
     }
 
-    pub(crate) fn bind_transport(&mut self, thread: std::thread::ThreadId, signal: Arc<tokio::sync::Notify>) {
+    pub(crate) fn bind_transport(
+        &mut self,
+        thread: std::thread::ThreadId,
+        signal: Arc<tokio::sync::Notify>,
+    ) {
         self.transport = Some((thread, signal));
     }
 
-    fn wait_chunk<T>(&self, fetch: impl Future<Output = Result<T, SonoraError>>) -> Result<T, SonoraError> {
+    fn wait_chunk<T>(
+        &self,
+        fetch: impl Future<Output = Result<T, SonoraError>>,
+    ) -> Result<T, SonoraError> {
         self.runtime.block_on(async {
             let interrupt = async {
                 if let Some((worker, signal)) = &self.transport {
@@ -569,7 +582,7 @@ impl ChunkedHttpSource {
             let mut map = self
                 .in_flight
                 .lock()
-                .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "in_flight lock poisoned"))?;
+                .map_err(|_| std::io::Error::other("in_flight lock poisoned"))?;
             if let Some(rx) = map.get(&chunk_idx) {
                 Err(rx.clone())
             } else {
@@ -588,7 +601,9 @@ impl ChunkedHttpSource {
                             return r;
                         }
                         if rx.changed().await.is_err() {
-                            return Err(SonoraError::Audio("in-flight chunk waiter cancelled".into()));
+                            return Err(SonoraError::Audio(
+                                "in-flight chunk waiter cancelled".into(),
+                            ));
                         }
                     }
                 });
@@ -767,7 +782,9 @@ impl ChunkedHttpSource {
                                     let mut prot = protected_keys
                                         .as_ref()
                                         .and_then(|p| {
-                                            p.lock().ok().map(|g| g.keys().cloned().collect::<Vec<_>>())
+                                            p.lock()
+                                                .ok()
+                                                .map(|g| g.keys().cloned().collect::<Vec<_>>())
                                         })
                                         .unwrap_or_default();
                                     if !prot.contains(&cache_key) {
@@ -823,7 +840,7 @@ impl Drop for ChunkedHttpSource {
                     let _ = idx.evict_lru(limit, prot_after).await;
                 });
             } else {
-                let _ = self.runtime.block_on(async move {
+                self.runtime.block_on(async move {
                     let _ = idx.save_entry(entry).await;
                     let _ = idx.evict_lru(limit, prot_after).await;
                 });
@@ -910,10 +927,7 @@ struct RangeFetchSpec<'a> {
     retry_base_delay_ms: u64,
 }
 
-async fn run_cancellable<F, T>(
-    cancel: Option<&CancellationToken>,
-    fut: F,
-) -> Result<T, SonoraError>
+async fn run_cancellable<F, T>(cancel: Option<&CancellationToken>, fut: F) -> Result<T, SonoraError>
 where
     F: Future<Output = T>,
 {
@@ -951,7 +965,11 @@ async fn read_body_bounded(
             Err(e) => {
                 return Err(SonoraError::Network(format!(
                     "CDN body read failed ({})",
-                    if e.is_timeout() { "timeout" } else { "disconnect" }
+                    if e.is_timeout() {
+                        "timeout"
+                    } else {
+                        "disconnect"
+                    }
                 )));
             }
         }
@@ -1128,23 +1146,23 @@ async fn fetch_range_with_retry(
                             }
                         }
                         let expected_len = (cr_end - cr_start + 1) as usize;
-                        let bytes = match read_body_bounded(r, expected_len, spec.cancel_token).await
-                        {
-                            Ok(Some(b)) => b,
-                            Ok(None) => {
-                                last_err = Some(SonoraError::Network(format!(
+                        let bytes =
+                            match read_body_bounded(r, expected_len, spec.cancel_token).await {
+                                Ok(Some(b)) => b,
+                                Ok(None) => {
+                                    last_err = Some(SonoraError::Network(format!(
                                     "CDN 206 body exceeded declared range length {expected_len}"
                                 )));
-                                continue;
-                            }
-                            Err(e) => {
-                                if matches!(e, SonoraError::Audio(_)) {
-                                    return Err(e);
+                                    continue;
                                 }
-                                last_err = Some(e);
-                                continue;
-                            }
-                        };
+                                Err(e) => {
+                                    if matches!(e, SonoraError::Audio(_)) {
+                                        return Err(e);
+                                    }
+                                    last_err = Some(e);
+                                    continue;
+                                }
+                            };
                         if bytes.len() != expected_len {
                             last_err = Some(SonoraError::Network(format!(
                                 "CDN 206 short read: expected {expected_len} bytes, got {}",
@@ -1239,10 +1257,7 @@ async fn fetch_range_with_retry(
                 refreshed_once = true;
                 // Coalesce concurrent 401/403/410 refreshes under a single mutex so only one playurl call fires.
                 let _guard = run_cancellable(spec.cancel_token, refresh_lock.lock()).await?;
-                let changed_by_peer = urls
-                    .lock()
-                    .map(|g| *g != candidate_urls)
-                    .unwrap_or(false);
+                let changed_by_peer = urls.lock().map(|g| *g != candidate_urls).unwrap_or(false);
                 if changed_by_peer {
                     continue;
                 }
@@ -1286,13 +1301,20 @@ async fn fetch_range_with_retry(
 
         if attempt < MAX_RANGE_RETRIES {
             attempt += 1;
-            let delay_ms = spec.retry_base_delay_ms.saturating_mul(1u64 << (attempt - 1));
-            run_cancellable(spec.cancel_token, tokio::time::sleep(Duration::from_millis(delay_ms)))
-                .await?;
+            let delay_ms = spec
+                .retry_base_delay_ms
+                .saturating_mul(1u64 << (attempt - 1));
+            run_cancellable(
+                spec.cancel_token,
+                tokio::time::sleep(Duration::from_millis(delay_ms)),
+            )
+            .await?;
             continue;
         }
 
-        return Err(last_err.unwrap_or_else(|| SonoraError::Network("all CDN mirrors failed".into())));
+        return Err(
+            last_err.unwrap_or_else(|| SonoraError::Network("all CDN mirrors failed".into()))
+        );
     }
 }
 
@@ -1350,7 +1372,7 @@ fn compute_cached_bytes(bitmap: &Arc<Mutex<Vec<bool>>>, total_len: u64) -> u64 {
 }
 
 pub fn pack_bitmap(bits: &[bool]) -> Vec<u8> {
-    let len = (bits.len() + 7) / 8;
+    let len = bits.len().div_ceil(8);
     let mut out = vec![0u8; len];
     for (i, &b) in bits.iter().enumerate() {
         if b {
@@ -1379,7 +1401,7 @@ fn write_chunk_to_file(
 ) -> std::io::Result<()> {
     let mut f = file
         .lock()
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "cache file lock poisoned"))?;
+        .map_err(|_| std::io::Error::other("cache file lock poisoned"))?;
     let offset = (chunk_idx as u64) * (CHUNK_SIZE_BYTES as u64);
     f.seek(SeekFrom::Start(offset))?;
     f.write_all(data)?;
@@ -1393,7 +1415,7 @@ fn read_chunk_from_file(
 ) -> std::io::Result<Vec<u8>> {
     let mut f = file
         .lock()
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "cache file lock poisoned"))?;
+        .map_err(|_| std::io::Error::other("cache file lock poisoned"))?;
     let offset = (chunk_idx as u64) * (CHUNK_SIZE_BYTES as u64);
     let len = chunk_len_for_index(chunk_idx, total_len) as usize;
     let mut buf = vec![0u8; len];
@@ -1454,7 +1476,9 @@ pub(crate) mod tests {
 
     #[test]
     fn bitmap_pack_unpack_roundtrip() {
-        let bits = vec![true, false, true, true, false, false, false, true, true, false];
+        let bits = vec![
+            true, false, true, true, false, false, false, true, true, false,
+        ];
         let packed = pack_bitmap(&bits);
         assert_eq!(packed.len(), 2);
         assert_eq!(unpack_bitmap(&packed, bits.len()), bits);
@@ -1572,7 +1596,8 @@ pub(crate) mod tests {
                     let mut start = 0u64;
                     let mut end = 0u64;
                     for line in req.lines() {
-                        if let Some(rest) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                        if let Some(rest) = line.to_ascii_lowercase().strip_prefix("range: bytes=")
+                        {
                             if let Some((a, b)) = rest.trim().split_once('-') {
                                 start = a.parse().unwrap_or(0);
                                 end = b.parse().unwrap_or(0);
@@ -1607,11 +1632,7 @@ pub(crate) mod tests {
     #[test]
     fn p06_persistent_chunk_reuse_resource_change_truncation_and_protected_lru() {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let unique = format!(
-            "sonora_p06_test_{}_{}",
-            std::process::id(),
-            now_unix_secs()
-        );
+        let unique = format!("sonora_p06_test_{}_{}", std::process::id(), now_unix_secs());
         let cache_dir = std::env::temp_dir().join(unique);
         let index = Arc::new(MemCacheIndex::new());
         let protected = Arc::new(Mutex::new(HashMap::new()));
@@ -1655,7 +1676,10 @@ pub(crate) mod tests {
             src.seek(SeekFrom::Start(mid_off)).unwrap();
             let mut mid_buf = vec![0u8; 1024];
             src.read_exact(&mut mid_buf).unwrap();
-            assert_eq!(&mid_buf[..], &payload_v1[mid_off as usize..mid_off as usize + 1024]);
+            assert_eq!(
+                &mid_buf[..],
+                &payload_v1[mid_off as usize..mid_off as usize + 1024]
+            );
 
             // Seek to tail chunk (chunk 5) and read exact tail 1234 bytes.
             let tail_off = (CHUNK_SIZE_BYTES * 5) as u64;
@@ -1694,7 +1718,10 @@ pub(crate) mod tests {
             src2.seek(SeekFrom::Start(mid_off)).unwrap();
             let mut mid_buf = vec![0u8; 1024];
             src2.read_exact(&mut mid_buf).unwrap();
-            assert_eq!(&mid_buf[..], &payload_v1[mid_off as usize..mid_off as usize + 1024]);
+            assert_eq!(
+                &mid_buf[..],
+                &payload_v1[mid_off as usize..mid_off as usize + 1024]
+            );
 
             let tail_off = (CHUNK_SIZE_BYTES * 5) as u64;
             src2.seek(SeekFrom::Start(tail_off)).unwrap();
@@ -1704,7 +1731,10 @@ pub(crate) mod tests {
 
             // A repeated read within the same source must reuse the hot Arc.
             for idx in [3, 5] {
-                let before = src2.hot_chunks.get(&idx).expect("read should populate memory");
+                let before = src2
+                    .hot_chunks
+                    .get(&idx)
+                    .expect("read should populate memory");
                 assert!(Arc::ptr_eq(&before, &src2.ensure_chunk(idx).unwrap()));
             }
             let reqs = server_state.lock().unwrap().requests.clone();
@@ -1713,11 +1743,15 @@ pub(crate) mod tests {
                 "expected 1-byte validation probe, got {reqs:?}"
             );
             assert!(
-                !reqs.iter().any(|&(s, _)| s == (CHUNK_SIZE_BYTES * 3) as u64),
+                !reqs
+                    .iter()
+                    .any(|&(s, _)| s == (CHUNK_SIZE_BYTES * 3) as u64),
                 "middle chunk 3 should have been served from disk, not network: {reqs:?}"
             );
             assert!(
-                !reqs.iter().any(|&(s, _)| s == (CHUNK_SIZE_BYTES * 5) as u64),
+                !reqs
+                    .iter()
+                    .any(|&(s, _)| s == (CHUNK_SIZE_BYTES * 5) as u64),
                 "tail chunk 5 should have been served from disk, not network: {reqs:?}"
             );
         }
@@ -1823,7 +1857,10 @@ pub(crate) mod tests {
             let evicted = rt.block_on(index.evict_lru(1024, prot_list)).unwrap();
             assert_eq!(evicted, 1);
             assert!(!old_path.exists());
-            assert!(cache_file_path.exists(), "active playing track must be protected from LRU");
+            assert!(
+                cache_file_path.exists(),
+                "active playing track must be protected from LRU"
+            );
         }
 
         let _ = std::fs::remove_dir_all(cache_dir);
@@ -1912,7 +1949,7 @@ pub(crate) mod tests {
                             "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{end}/{total}\r\nContent-Length: {CHUNK_SIZE_BYTES}\r\nConnection: close\r\n\r\n"
                         );
                         let _ = sock.write_all(hdr.as_bytes()).await;
-                        let _ = sock.write_all(&vec![3u8; 128]).await;
+                        let _ = sock.write_all(&[3u8; 128]).await;
                         let _ = sock.shutdown().await;
                     });
                 }
@@ -2019,11 +2056,7 @@ pub(crate) mod tests {
                 cache_dir: cache_dir.clone(),
                 urls: vec![format!(
                     "http://{}/m4.m4s",
-                    hits.lock()
-                        .unwrap()
-                        .first()
-                        .map(|_| "")
-                        .unwrap_or("")
+                    hits.lock().unwrap().first().map(|_| "").unwrap_or("")
                 )],
                 refresh_urls: None,
                 http_client: None,

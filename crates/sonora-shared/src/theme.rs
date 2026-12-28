@@ -184,7 +184,10 @@ pub fn sanitize_theme_id(raw: &str) -> String {
         if lower.is_ascii_alphanumeric() || lower == '_' {
             out.push(lower);
             last_dash = false;
-        } else if (lower == '-' || lower.is_whitespace() || lower == '.') && !out.is_empty() && !last_dash {
+        } else if (lower == '-' || lower.is_whitespace() || lower == '.')
+            && !out.is_empty()
+            && !last_dash
+        {
             out.push('-');
             last_dash = true;
         }
@@ -201,7 +204,18 @@ pub fn sanitize_theme_id(raw: &str) -> String {
 /// Strips dangerous or external-loading CSS constructs (`@import`, remote `url(...)`,
 /// `expression(`, `javascript:`) and truncates safely to `MAX_CUSTOM_CSS_BYTES`.
 pub fn sanitize_custom_css(css: &str) -> String {
-    let forbidden = ["@import", "url(http:", "url(https:", "url(\"http", "url('http", "url(//", "url(\"//", "url('//", "expression(", "javascript:"];
+    let forbidden = [
+        "@import",
+        "url(http:",
+        "url(https:",
+        "url(\"http",
+        "url('http",
+        "url(//",
+        "url(\"//",
+        "url('//",
+        "expression(",
+        "javascript:",
+    ];
     let mut cleaned_lines: Vec<&str> = Vec::new();
     for line in css.lines() {
         let compact: String = line
@@ -226,11 +240,15 @@ pub fn sanitize_custom_css(css: &str) -> String {
 }
 
 /// Validates and normalizes a `ThemeManifest` before persistence or application.
-pub fn validate_and_normalize_manifest(mut manifest: ThemeManifest) -> Result<ThemeManifest, SonoraError> {
+pub fn validate_and_normalize_manifest(
+    mut manifest: ThemeManifest,
+) -> Result<ThemeManifest, SonoraError> {
     manifest.schema_version = THEME_SCHEMA_VERSION;
     manifest.id = sanitize_theme_id(&manifest.id);
     if manifest.id.is_empty() {
-        return Err(SonoraError::InvalidInput("主题 ID 不能为空且需包含字母或数字".into()));
+        return Err(SonoraError::InvalidInput(
+            "主题 ID 不能为空且需包含字母或数字".into(),
+        ));
     }
     manifest.name = manifest.name.trim().to_string();
     if manifest.name.is_empty() {
@@ -265,14 +283,18 @@ pub fn validate_and_normalize_manifest(mut manifest: ThemeManifest) -> Result<Th
             ));
         }
         if v.len() > MAX_WALLPAPER_DATA_URI_BYTES {
-            return Err(SonoraError::InvalidInput("壁纸图片体积超过 3 MB 上限".into()));
+            return Err(SonoraError::InvalidInput(
+                "壁纸图片体积超过 3 MB 上限".into(),
+            ));
         }
         manifest.wallpaper.value = v.to_string();
     } else if manifest.wallpaper.kind == ThemeWallpaperKind::Gradient {
         let v = manifest.wallpaper.value.trim();
         let lower = v.to_ascii_lowercase();
         if lower.contains("url(") || lower.contains("javascript:") {
-            return Err(SonoraError::InvalidInput("渐变壁纸包含不允许的表达式".into()));
+            return Err(SonoraError::InvalidInput(
+                "渐变壁纸包含不允许的表达式".into(),
+            ));
         }
         manifest.wallpaper.value = v.to_string();
     } else {
@@ -495,6 +517,20 @@ pub fn builtin_themes() -> Vec<ThemeManifest> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn all_registry_packs_survive_validation() {
+        let registry: super::ThemeRegistryDocument =
+            serde_json::from_str(include_str!("../../../themes/registry.json")).unwrap();
+        for row in registry.themes {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../themes/packs")
+                .join(format!("{}.sonora-theme.json", row.id));
+            let pack = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let valid = super::validate_and_normalize_manifest(pack).unwrap();
+            assert_eq!(valid.id, row.id);
+            assert_eq!(valid.version, row.version);
+        }
+    }
     use super::*;
 
     #[test]

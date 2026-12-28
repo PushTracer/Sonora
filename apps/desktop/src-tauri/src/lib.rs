@@ -1,5 +1,5 @@
-mod auth;
 mod access;
+mod auth;
 mod backup;
 mod channels;
 mod commands;
@@ -23,19 +23,23 @@ use sonora_audio::{
     AudioCacheIndex, AudioCommand, AudioEngine, EbuR128Meter, EngineEvent, StreamResolver,
 };
 use sonora_bili::BiliClient;
-use sonora_os::{apply_window_vibrancy, HotkeyAction, HotkeyManager, MediaControlAction, MediaControlsBridge};
+use sonora_os::{
+    apply_window_vibrancy, HotkeyAction, HotkeyManager, MediaControlAction, MediaControlsBridge,
+};
 use sonora_shared::{
     AudioCacheEntry, AudioQualityPref, LoudnessMode, PlaybackState, ResolvedAudioStream,
     SonoraError, SyncEvent, TrackClipSegment, TrackLoudnessInfo,
 };
-use sonora_store::{ArtworkService, CacheManager, CoverSize, CredentialStore, Database, OsKeychainStore};
-use themes::ThemeManager;
-use updates::UpdateService;
+use sonora_store::{
+    ArtworkService, CacheManager, CoverSize, CredentialStore, Database, OsKeychainStore,
+};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::Color;
 use tauri::{LogicalPosition, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use themes::ThemeManager;
 use tokio::sync::broadcast;
 use tracing::{info, warn};
+use updates::UpdateService;
 
 #[derive(Default)]
 pub struct SearchCancelRegistry {
@@ -138,8 +142,12 @@ impl AudioCacheIndex for DbAudioCacheIndex {
         let db = self.db.clone();
         let cache = self.cache.clone();
         Box::pin(async move {
-            let n = db.evict_audio_cache_lru_protected(max_bytes, &protected_keys).await?;
-            if n > 0 { cache.invalidate_stats(); }
+            let n = db
+                .evict_audio_cache_lru_protected(max_bytes, &protected_keys)
+                .await?;
+            if n > 0 {
+                cache.invalidate_stats();
+            }
             Ok(n)
         })
     }
@@ -151,18 +159,26 @@ struct BiliStreamResolver {
 }
 
 impl StreamResolver for BiliStreamResolver {
-    fn listen(&self,track:sonora_shared::PlayableTrack,ts:i64,us:i64){
-        let db=self.db.clone();
-        tauri::async_runtime::spawn(async move{
-            if db.record_listen(&track,ts,us).await.is_err(){tracing::warn!("could not save playback duration")}
+    fn listen(&self, track: sonora_shared::PlayableTrack, ts: i64, us: i64) {
+        let db = self.db.clone();
+        tauri::async_runtime::spawn(async move {
+            if db.record_listen(&track, ts, us).await.is_err() {
+                tracing::warn!("could not save playback duration")
+            }
         });
     }
-    fn local_file(&self,id:String,cid:i64)->Pin<Box<dyn Future<Output=Option<std::fs::File>>+Send>>{
-        let db=self.db.clone();
-        Box::pin(async move{
-            let (root,path)=db.audio_location(&id,cid).await.ok()??;
-            let path=tokio::fs::canonicalize(path).await.ok()?;
-            if !path.starts_with(root){return None}
+    fn local_file(
+        &self,
+        id: String,
+        cid: i64,
+    ) -> Pin<Box<dyn Future<Output = Option<std::fs::File>> + Send>> {
+        let db = self.db.clone();
+        Box::pin(async move {
+            let (root, path) = db.audio_location(&id, cid).await.ok()??;
+            let path = tokio::fs::canonicalize(path).await.ok()?;
+            if !path.starts_with(root) {
+                return None;
+            }
             Some(tokio::fs::File::open(path).await.ok()?.into_std().await)
         })
     }
@@ -230,7 +246,13 @@ impl StreamResolver for BiliStreamResolver {
                 });
                 first_cid
             };
-            client.get_playurl(sonora_store::db::studio::source_bv(&bvid), resolved_cid, pref).await
+            client
+                .get_playurl(
+                    sonora_store::db::studio::source_bv(&bvid),
+                    resolved_cid,
+                    pref,
+                )
+                .await
         })
     }
 
@@ -238,7 +260,8 @@ impl StreamResolver for BiliStreamResolver {
         &self,
         bvid: String,
         cid: i64,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Vec<TrackClipSegment>>, SonoraError>> + Send>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Vec<TrackClipSegment>>, SonoraError>> + Send>>
+    {
         let db = self.db.clone();
         Box::pin(async move {
             let clip = db.get_track_clip(&bvid, cid).await?;
@@ -261,8 +284,8 @@ impl StreamResolver for BiliStreamResolver {
                         .iter()
                         .map(|e| e.block_histogram_json.as_str())
                         .collect();
-                    let album_lufs = EbuR128Meter::integrated_lufs_from_histograms(&hists)
-                        .map(|v| v as f32);
+                    let album_lufs =
+                        EbuR128Meter::integrated_lufs_from_histograms(&hists).map(|v| v as f32);
                     let peak = entries
                         .iter()
                         .find(|e| e.track_key == track_key)
@@ -336,8 +359,9 @@ fn schedule_idle_trim(perf: Arc<PerfCollector>) {
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,sonora_bili=info,sonora_store=info,sonora_audio=info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                "info,sonora_bili=info,sonora_store=info,sonora_audio=info".into()
+            }),
         )
         .init();
 
@@ -352,9 +376,12 @@ pub fn run() {
                         // SAFETY: Tauri invokes this closure on the WebView2 UI thread.
                         // No COM interface escapes this callback.
                         let result = unsafe {
-                            view.controller().CoreWebView2()
+                            view.controller()
+                                .CoreWebView2()
                                 .and_then(|core| core.Settings())
-                                .and_then(|settings| settings.SetAreDefaultContextMenusEnabled(false))
+                                .and_then(|settings| {
+                                    settings.SetAreDefaultContextMenusEnabled(false)
+                                })
                         };
                         if let Err(e) = result {
                             warn!("could not disable native context menus: {e}");
@@ -405,17 +432,19 @@ pub fn run() {
                 .map_err(|e| format!("failed to init cache manager: {e}"))?;
             let artwork = ArtworkService::new(cache.clone())
                 .map_err(|e| format!("failed to init artwork service: {e}"))?;
-            let bili = BiliClient::new()
-                .map_err(|e| format!("failed to init Bilibili client: {e}"))?;
-            let initial_settings = tauri::async_runtime::block_on(db.get_settings())
-                .unwrap_or_default();
+            let bili =
+                BiliClient::new().map_err(|e| format!("failed to init Bilibili client: {e}"))?;
+            let initial_settings =
+                tauri::async_runtime::block_on(db.get_settings()).unwrap_or_default();
 
             let resolver: Arc<dyn StreamResolver> = Arc::new(BiliStreamResolver {
                 client: bili.clone(),
                 db: db.clone(),
             });
-            let cache_index: Arc<dyn AudioCacheIndex> =
-                Arc::new(DbAudioCacheIndex { db: db.clone(), cache: cache.clone() });
+            let cache_index: Arc<dyn AudioCacheIndex> = Arc::new(DbAudioCacheIndex {
+                db: db.clone(),
+                cache: cache.clone(),
+            });
             let runtime_handle = tauri::async_runtime::handle().inner().clone();
             let audio = AudioEngine::new_with_cache(
                 cache.audio_dir().to_path_buf(),
@@ -445,13 +474,12 @@ pub fn run() {
                 Some(artwork.clone()),
                 sync_tx.clone(),
             ));
-            let fav_sync = FavSyncService::new(
-                db.clone(),
-                bili.clone(),
-                auth.clone(),
-                sync_tx.clone(),
+            let fav_sync =
+                FavSyncService::new(db.clone(), bili.clone(), auth.clone(), sync_tx.clone());
+            info!(
+                "hydrated auth session state: {:?}",
+                tauri::async_runtime::block_on(auth.get_session()).state
             );
-            info!("hydrated auth session state: {:?}", tauri::async_runtime::block_on(auth.get_session()).state);
 
             // Register global media hotkeys (`MediaPlayPause`, `MediaTrackNext`, `MediaTrackPrevious`, `Ctrl+Alt+Space`).
             let audio_for_hk = audio.clone();
@@ -515,7 +543,11 @@ pub fn run() {
 
             // Webviews may invoke commands immediately, even while setup is still running.
             // Build the configured main window only after AppState is available to every IPC.
-            let main_config = app.config().app.windows.iter()
+            let main_config = app
+                .config()
+                .app
+                .windows
+                .iter()
                 .find(|window| window.label == "main")
                 .ok_or("missing main window configuration")?;
             let window = WebviewWindowBuilder::from_config(app, main_config)?.build()?;
@@ -549,9 +581,11 @@ pub fn run() {
                 }
             };
 
-            if !media_controls.lock().is_ok_and(|m|m.is_active()) {
+            if !media_controls.lock().is_ok_and(|m| m.is_active()) {
                 if let Ok(mut manager) = app.state::<AppState>()._hotkeys.lock() {
-                    if let Some(keys) = manager.as_mut() { keys.enable_media_fallback(); }
+                    if let Some(keys) = manager.as_mut() {
+                        keys.enable_media_fallback();
+                    }
                 }
             }
 
@@ -573,13 +607,11 @@ pub fn run() {
                         Ok(EngineEvent::SnapshotChanged(snap)) => {
                             // Invalidate any in-flight slow cover writeback whenever track identity
                             // changes or playback stops/errors (A05).
-                            let invalidate_cover = matches!(
-                                snap.state,
-                                PlaybackState::Idle | PlaybackState::Error
-                            ) || snap.track_key != last_smtc_track_key;
+                            let invalidate_cover =
+                                matches!(snap.state, PlaybackState::Idle | PlaybackState::Error)
+                                    || snap.track_key != last_smtc_track_key;
                             if invalidate_cover {
-                                active_track_seq
-                                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                                active_track_seq.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                                 last_smtc_track_key = snap.track_key.clone();
                             }
                             if let Ok(mut mc) = mc_ev.lock() {
@@ -587,7 +619,9 @@ pub fn run() {
                             }
                             if matches!(
                                 snap.state,
-                                PlaybackState::Paused | PlaybackState::Idle | PlaybackState::Playing
+                                PlaybackState::Paused
+                                    | PlaybackState::Idle
+                                    | PlaybackState::Playing
                             ) {
                                 let db_p = db_ev.clone();
                                 let audio_p = audio_ev.clone();
@@ -632,7 +666,7 @@ pub fn run() {
                             let audio_bg = audio_ev.clone();
                             let perf_bg = perf_ev.clone();
                             let seq_guard = active_track_seq.clone();
-                            let palette_tx=sync_tx_ev.clone();
+                            let palette_tx = sync_tx_ev.clone();
                             tauri::async_runtime::spawn(async move {
                                 let _ = db_bg
                                     .add_play_history(
@@ -644,14 +678,21 @@ pub fn run() {
                                         now_secs(),
                                     )
                                     .await;
-                                if let Ok(Some(cached))=db_bg.get_track_by_bvid(&track.bvid).await{
-                                    if seq_guard.load(Ordering::Acquire)==my_seq{
-                                        let _=palette_tx.send(SyncEvent::PaletteChanged{bvid:track.bvid.clone(),cid:track.cid,palette:cached.palette});
+                                if let Ok(Some(cached)) = db_bg.get_track_by_bvid(&track.bvid).await
+                                {
+                                    if seq_guard.load(Ordering::Acquire) == my_seq {
+                                        let _ = palette_tx.send(SyncEvent::PaletteChanged {
+                                            bvid: track.bvid.clone(),
+                                            cid: track.cid,
+                                            palette: cached.palette,
+                                        });
                                     }
                                 }
                                 let mut cover_uri: Option<String> = None;
                                 if !track.cover_url.is_empty() {
-                                    if seq_guard.load(std::sync::atomic::Ordering::Acquire) != my_seq {
+                                    if seq_guard.load(std::sync::atomic::Ordering::Acquire)
+                                        != my_seq
+                                    {
                                         return;
                                     }
                                     if let Ok((hash, _, palette)) = artwork_bg
@@ -659,10 +700,17 @@ pub fn run() {
                                         .await
                                     {
                                         if let Some(p) = palette {
-                                            if seq_guard.load(Ordering::Acquire)==my_seq{
-                                                let _=palette_tx.send(SyncEvent::PaletteChanged{bvid:track.bvid.clone(),cid:track.cid,palette:Some(p.clone())});
+                                            if seq_guard.load(Ordering::Acquire) == my_seq {
+                                                let _ =
+                                                    palette_tx.send(SyncEvent::PaletteChanged {
+                                                        bvid: track.bvid.clone(),
+                                                        cid: track.cid,
+                                                        palette: Some(p.clone()),
+                                                    });
                                             }
-                                            let _ = db_bg.update_track_palette(&track.bvid, &hash, &p).await;
+                                            let _ = db_bg
+                                                .update_track_palette(&track.bvid, &hash, &p)
+                                                .await;
                                         }
                                         let p = cache_bg.cover_path(&hash, CoverSize::Thumb256);
                                         if p.exists() {
@@ -698,7 +746,10 @@ pub fn run() {
                                 }
                             });
                         }
-                        Ok(EngineEvent::QualityFallback { track_key, codec_label }) => {
+                        Ok(EngineEvent::QualityFallback {
+                            track_key,
+                            codec_label,
+                        }) => {
                             let _ = sync_tx_ev.send(SyncEvent::QualityFallback {
                                 track_key,
                                 codec_label,
@@ -754,60 +805,91 @@ pub fn run() {
                 .build()?;
             }
 
-            let mut tray_builder = TrayIconBuilder::new()
-                .tooltip("Sonora")
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button,
-                        button_state: MouseButtonState::Up,
-                        position,
-                        ..
-                    } = event
-                    {
-                        let handle = tray.app_handle();
-                        match button {
-                            MouseButton::Left => {
-                                if let Some(tw) = handle.get_webview_window("tray-menu") {
-                                    let _ = tw.hide();
-                                }
-                                if let Some(win) = handle.get_webview_window("main") {
-                                    let _ = win.show();
-                                    let _ = win.unminimize();
-                                    let _ = win.set_focus();
-                                    handle.state::<AppState>().audio.set_ui_visible(true);
-                                }
-                            }
-                            MouseButton::Right => {
-                                if let Some(tw) = handle.get_webview_window("tray-menu") {
-                                    let popup_w = 276.0_f64;
-                                    let popup_h = 260.0_f64;
-                                    let scale = tw.scale_factor().unwrap_or(1.0);
-                                    let click_x = position.x / scale;
-                                    let click_y = position.y / scale;
-                                    let mut target_x = click_x - popup_w * 0.5;
-                                    let mut target_y = click_y - popup_h - 10.0;
-
-                                    if let Ok(Some(mon)) = tw.primary_monitor() {
-                                        let m_pos = mon.position().to_logical::<f64>(scale);
-                                        let m_size = mon.size().to_logical::<f64>(scale);
-                                        target_x = target_x
-                                            .clamp(m_pos.x + 8.0, m_pos.x + m_size.width - popup_w - 8.0);
-                                        target_y = target_y
-                                            .clamp(m_pos.y + 8.0, m_pos.y + m_size.height - popup_h - 8.0);
+            let mut tray_builder =
+                TrayIconBuilder::new()
+                    .tooltip("Sonora")
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button,
+                            button_state: MouseButtonState::Up,
+                            position,
+                            ..
+                        } = event
+                        {
+                            let handle = tray.app_handle();
+                            match button {
+                                MouseButton::Left => {
+                                    if let Some(tw) = handle.get_webview_window("tray-menu") {
+                                        let _ = tw.hide();
                                     }
-
-                                    let _ = tw.set_position(LogicalPosition::new(target_x, target_y));
-                                    let _ = tw.show();
-                                    let _ = tw.set_focus();
+                                    if let Some(win) = handle.get_webview_window("main") {
+                                        let _ = win.show();
+                                        let _ = win.unminimize();
+                                        let _ = win.set_focus();
+                                        handle.state::<AppState>().audio.set_ui_visible(true);
+                                    }
                                 }
+                                MouseButton::Right => {
+                                    if let Some(tw) = handle.get_webview_window("tray-menu") {
+                                        let popup_w = 276.0_f64;
+                                        let popup_h = 260.0_f64;
+                                        let monitor = tw
+                                            .monitor_from_point(position.x, position.y)
+                                            .ok()
+                                            .flatten()
+                                            .or_else(|| tw.primary_monitor().ok().flatten());
+                                        let scale = monitor
+                                            .as_ref()
+                                            .map(|m| m.scale_factor())
+                                            .unwrap_or_else(|| tw.scale_factor().unwrap_or(1.0));
+                                        let click_x = position.x / scale;
+                                        let click_y = position.y / scale;
+                                        let mut target_x = click_x - popup_w * 0.5;
+                                        let mut target_y = click_y - popup_h - 10.0;
+
+                                        if let Some(mon) = monitor {
+                                            let m_pos = mon.position().to_logical::<f64>(scale);
+                                            let m_size = mon.size().to_logical::<f64>(scale);
+                                            target_x = target_x.clamp(
+                                                m_pos.x + 8.0,
+                                                m_pos.x + m_size.width - popup_w - 8.0,
+                                            );
+                                            target_y = target_y.clamp(
+                                                m_pos.y + 8.0,
+                                                m_pos.y + m_size.height - popup_h - 8.0,
+                                            );
+                                        }
+
+                                        let _ = tw
+                                            .set_position(LogicalPosition::new(target_x, target_y));
+                                        let _ = tw.show();
+                                        let _ = tw.set_focus();
+                                    }
+                                }
+                                _ => {}
                             }
-                            _ => {}
                         }
-                    }
-                });
+                    });
 
             if let Some(icon) = app.default_window_icon() {
                 tray_builder = tray_builder.icon(icon.clone());
+            }
+            // AppIndicator exposes menu events instead of TrayIconEvent::Click.
+            #[cfg(target_os = "linux")]
+            {
+                let menu = tauri::menu::MenuBuilder::new(app)
+                    .text("show", "打开 Sonora")
+                    .text("quit", "退出")
+                    .build()?;
+                tray_builder = tray_builder
+                    .menu(&menu)
+                    .on_menu_event(|handle, event| match event.id().as_ref() {
+                        "show" => commands::window_show_main(handle.clone()),
+                        "quit" => {
+                            tauri::async_runtime::spawn(commands::app_quit(handle.clone()));
+                        }
+                        _ => {}
+                    });
             }
             let _ = tray_builder.build(app)?;
 
@@ -824,12 +906,22 @@ pub fn run() {
                     loop {
                         interval.tick().await;
                         let (pos_ms, _, state_u8) = audio_ckpt.live_tick();
-                        if state_u8 == PlaybackState::Playing.to_u8() && last_saved_pos != Some(pos_ms) {
+                        if state_u8 == PlaybackState::Playing.to_u8()
+                            && last_saved_pos != Some(pos_ms)
+                        {
                             last_saved_pos = Some(pos_ms);
                             let snap = audio_ckpt.snapshot().await;
                             if snap.state == PlaybackState::Playing {
                                 if let Some(track) = snap.current_track {
-                                    if let Err(e) = db_ckpt.checkpoint_position(&track.bvid, track.cid, snap.position_ms, now_secs()).await {
+                                    if let Err(e) = db_ckpt
+                                        .checkpoint_position(
+                                            &track.bvid,
+                                            track.cid,
+                                            snap.position_ms,
+                                            now_secs(),
+                                        )
+                                        .await
+                                    {
                                         warn!("position checkpoint failed: {e}");
                                     }
                                 }
@@ -864,7 +956,9 @@ pub fn run() {
             let main_minimized = Arc::new(AtomicBool::new(false));
             move |window, event| match event {
                 WindowEvent::Destroyed if matches!(window.label(), "mini" | "lyrics") => {
-                    window.state::<channels::Subscriptions>().close_window(window.label());
+                    window
+                        .state::<channels::Subscriptions>()
+                        .close_window(window.label());
                 }
                 WindowEvent::Focused(false) if window.label() == "tray-menu" => {
                     let _ = window.hide();
@@ -891,11 +985,19 @@ pub fn run() {
                     audio.set_ui_visible(false);
                     let _ = window.hide();
                     tauri::async_runtime::spawn(async move {
-                        if db.get_settings().await.map(|s| s.close_to_tray).unwrap_or(true) {
+                        if db
+                            .get_settings()
+                            .await
+                            .map(|s| s.close_to_tray)
+                            .unwrap_or(true)
+                        {
                             schedule_idle_trim(perf);
                         } else {
-                            let _ = tokio::time::timeout(Duration::from_secs(2),
-                                persist_playback_session(&db, &audio)).await;
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(2),
+                                persist_playback_session(&db, &audio),
+                            )
+                            .await;
                             app.exit(0);
                         }
                     });
@@ -1069,7 +1171,9 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sonora_audio::{ChunkedHttpSource, ChunkedHttpSourceConfig, DecodeStatus, DecoderBackend, SymphoniaDecoder};
+    use sonora_audio::{
+        ChunkedHttpSource, ChunkedHttpSourceConfig, DecodeStatus, DecoderBackend, SymphoniaDecoder,
+    };
 
     #[test]
     #[ignore]
@@ -1125,7 +1229,8 @@ mod tests {
                             Some(seekable),
                         )
                         .expect("SymphoniaDecoder::open_with_seekable_flag failed");
-                        let buffered_after_open = buffered.load(std::sync::atomic::Ordering::Relaxed);
+                        let buffered_after_open =
+                            buffered.load(std::sync::atomic::Ordering::Relaxed);
                         println!(
                             "Instant open check: buffered_after_open={} bytes / total_len={} bytes",
                             buffered_after_open, total_len
@@ -1134,16 +1239,21 @@ mod tests {
                         let ch = decoder.channels();
                         let bd = decoder.bit_depth();
                         let mut buf = Vec::new();
-                        decoder.seek_ms(51_000).expect("immediate seek to 51s after open failed");
+                        decoder
+                            .seek_ms(51_000)
+                            .expect("immediate seek to 51s after open failed");
                         let mut seek_init_frames = 0usize;
-                        if let DecodeStatus::Frames(n) =
-                            decoder.decode_stereo_f32(&mut buf).expect("decode after immediate 51s seek failed")
+                        if let DecodeStatus::Frames(n) = decoder
+                            .decode_stereo_f32(&mut buf)
+                            .expect("decode after immediate 51s seek failed")
                         {
                             seek_init_frames = n;
                         }
                         assert!(seek_init_frames > 0);
                         println!("Immediate 51s seek OK: frames={seek_init_frames}");
-                        decoder.seek_ms(0).expect("seek back to 0ms after 51s failed");
+                        decoder
+                            .seek_ms(0)
+                            .expect("seek back to 0ms after 51s failed");
                         let mut total_frames = 0usize;
                         for _ in 0..8 {
                             match decoder.decode_stereo_f32(&mut buf).expect("decode failed") {
@@ -1153,15 +1263,17 @@ mod tests {
                         }
                         decoder.seek_ms(10_000).expect("seek forward to 10s failed");
                         let mut seek_fwd_frames = 0usize;
-                        if let DecodeStatus::Frames(n) =
-                            decoder.decode_stereo_f32(&mut buf).expect("decode after 10s seek failed")
+                        if let DecodeStatus::Frames(n) = decoder
+                            .decode_stereo_f32(&mut buf)
+                            .expect("decode after 10s seek failed")
                         {
                             seek_fwd_frames = n;
                         }
                         decoder.seek_ms(0).expect("seek back to 0ms failed");
                         let mut seek_zero_frames = 0usize;
-                        if let DecodeStatus::Frames(n) =
-                            decoder.decode_stereo_f32(&mut buf).expect("decode after 0ms seek failed")
+                        if let DecodeStatus::Frames(n) = decoder
+                            .decode_stereo_f32(&mut buf)
+                            .expect("decode after 0ms seek failed")
                         {
                             seek_zero_frames = n;
                         }
@@ -1177,12 +1289,22 @@ mod tests {
                     .await
                     .unwrap();
 
-                (stream, total_len, sample_rate, channels, bit_depth, decoded_frames)
+                (
+                    stream,
+                    total_len,
+                    sample_rate,
+                    channels,
+                    bit_depth,
+                    decoded_frames,
+                )
             });
 
         assert!(total_len > 0);
         assert!(decoded_frames > 0);
-        assert!(stream.duration_ms > 0, "expected playurl timelength duration_ms > 0");
+        assert!(
+            stream.duration_ms > 0,
+            "expected playurl timelength duration_ms > 0"
+        );
         println!(
             "LIVE DECODE OK: codec={} ({}), duration_ms={}, total_bytes={}, sample_rate={}Hz, channels={}, bit_depth={:?}, decoded_frames={}",
             stream.quality.codec_label,

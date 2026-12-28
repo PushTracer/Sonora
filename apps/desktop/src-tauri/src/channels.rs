@@ -1,5 +1,8 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, atomic::{AtomicU32, Ordering}};
+use std::sync::{
+    atomic::{AtomicU32, Ordering},
+    Arc, Mutex,
+};
 use std::time::Duration;
 
 use sonora_shared::{SonoraError, SyncEvent};
@@ -27,27 +30,47 @@ impl Drop for Stream {
 pub struct Subscriptions(Mutex<HashMap<(String, &'static str), Stream>>);
 
 impl Subscriptions {
-    pub fn close_window(&self,label:&str) {
-        self.0.lock().unwrap_or_else(|e|e.into_inner()).retain(|(owner,_),_|owner!=label);
+    pub fn close_window(&self, label: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(owner, _), _| owner != label);
     }
-    fn register(&self, label: &str, kind: &'static str, stream: Stream, engine: &sonora_audio::AudioEngine) {
+    fn register(
+        &self,
+        label: &str,
+        kind: &'static str,
+        stream: Stream,
+        engine: &sonora_audio::AudioEngine,
+    ) {
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
         map.insert((label.into(), kind), stream);
-        if kind == "fft" { engine.set_spectrum_subscribed(true); }
+        if kind == "fft" {
+            engine.set_spectrum_subscribed(true);
+        }
     }
 
     fn remove(&self, label: &str, id: u32, engine: &sonora_audio::AudioEngine) {
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|(owner, kind), stream| {
-            if owner != label || stream.id != id { return true; }
-            if *kind == "fft" { engine.set_spectrum_subscribed(false); }
+            if owner != label || stream.id != id {
+                return true;
+            }
+            if *kind == "fft" {
+                engine.set_spectrum_subscribed(false);
+            }
             false
         });
     }
 }
 
 #[tauri::command]
-pub fn unsubscribe_stream(window: tauri::WebviewWindow, streams: State<'_, Subscriptions>, state: State<'_, AppState>, id: u32) {
+pub fn unsubscribe_stream(
+    window: tauri::WebviewWindow,
+    streams: State<'_, Subscriptions>,
+    state: State<'_, AppState>,
+    id: u32,
+) {
     streams.remove(window.label(), id, &state.audio);
 }
 
@@ -58,7 +81,11 @@ pub fn stream_ack(window: tauri::WebviewWindow, streams: State<'_, Subscriptions
     let map = streams.0.lock().unwrap_or_else(|e| e.into_inner());
     for ((label, _), stream) in map.iter() {
         if label == window.label() && stream.id == id {
-            let _ = stream.pending.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(v.saturating_sub(8)));
+            let _ = stream
+                .pending
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                    Some(v.saturating_sub(8))
+                });
         }
     }
 }
@@ -113,7 +140,12 @@ pub async fn subscribe_playback_tick(
             }
         }
     });
-    streams.register(window.label(), "tick", Stream { id, pending, task }, &state.audio);
+    streams.register(
+        window.label(),
+        "tick",
+        Stream { id, pending, task },
+        &state.audio,
+    );
     Ok(())
 }
 
@@ -152,7 +184,12 @@ pub async fn subscribe_spectrum(
             }
         }
     });
-    streams.register(window.label(), "fft", Stream { id, pending, task }, &state.audio);
+    streams.register(
+        window.label(),
+        "fft",
+        Stream { id, pending, task },
+        &state.audio,
+    );
     Ok(())
 }
 
@@ -172,8 +209,14 @@ pub async fn subscribe_sync_events(
         loop {
             match rx.recv().await {
                 Ok(evt) => {
-                    if tray && !matches!(&evt, SyncEvent::PlaybackChanged { .. }
-                        | SyncEvent::DeviceStatusChanged { .. } | SyncEvent::ThemeChanged { .. }) {
+                    if tray
+                        && !matches!(
+                            &evt,
+                            SyncEvent::PlaybackChanged { .. }
+                                | SyncEvent::DeviceStatusChanged { .. }
+                                | SyncEvent::ThemeChanged { .. }
+                        )
+                    {
                         continue;
                     }
                     // Discrete low-frequency sync events (PlaybackChanged, QueueChanged,
@@ -191,17 +234,32 @@ pub async fn subscribe_sync_events(
                 }
                 Err(RecvError::Lagged(_)) => {
                     while rx.try_recv().is_ok() {}
-                    let _ = channel.send(SyncEvent::PlaybackChanged { snapshot: engine.snapshot().await });
-                    let _ = channel.send(SyncEvent::DeviceStatusChanged { status: engine.device_status().await });
+                    let _ = channel.send(SyncEvent::PlaybackChanged {
+                        snapshot: engine.snapshot().await,
+                    });
+                    let _ = channel.send(SyncEvent::DeviceStatusChanged {
+                        status: engine.device_status().await,
+                    });
                     if !tray {
-                        let _ = channel.send(SyncEvent::QueueChanged { queue: engine.queue_snapshot().await });
+                        let _ = channel.send(SyncEvent::QueueChanged {
+                            queue: engine.queue_snapshot().await,
+                        });
                     }
                 }
                 Err(RecvError::Closed) => break,
             }
         }
     });
-    streams.register(window.label(), "sync", Stream { id, pending: Arc::default(), task }, &state.audio);
+    streams.register(
+        window.label(),
+        "sync",
+        Stream {
+            id,
+            pending: Arc::default(),
+            task,
+        },
+        &state.audio,
+    );
     Ok(())
 }
 
@@ -212,13 +270,23 @@ mod tests {
     #[test]
     fn shared_wire_contract() {
         use sonora_shared::{AudioQualityPref::*, PlaybackState::*};
-        let data: serde_json::Value = serde_json::from_str(include_str!("../../ui/src/test/contract.json")).unwrap();
+        let data: serde_json::Value =
+            serde_json::from_str(include_str!("../../ui/src/test/contract.json")).unwrap();
         let states = [Idle, Buffering, Playing, Paused, Error];
         assert_eq!(serde_json::json!(states), data["states"]);
         assert_eq!(states.map(|s| s.to_u8()), [0, 1, 2, 3, 4]);
-        assert_eq!(serde_json::json!([AutoMax, LosslessOnlyFallbackHQ, HighAac, DataSaver]), data["quality"]);
-        assert_eq!(serde_json::json!(encode_tick(0x1_0000_0201, 0x0203_0405_0607, 2)), data["tick"]);
-        assert_eq!(serde_json::json!(encode_spectrum(std::array::from_fn(|i| i as f32 / 32.0))), data["bands"]);
+        assert_eq!(
+            serde_json::json!([AutoMax, LosslessOnlyFallbackHQ, HighAac, DataSaver]),
+            data["quality"]
+        );
+        assert_eq!(
+            serde_json::json!(encode_tick(0x1_0000_0201, 0x0203_0405_0607, 2)),
+            data["tick"]
+        );
+        assert_eq!(
+            serde_json::json!(encode_spectrum(std::array::from_fn(|i| i as f32 / 32.0))),
+            data["bands"]
+        );
     }
 
     #[tokio::test]
@@ -227,7 +295,16 @@ mod tests {
         let engine = sonora_audio::AudioEngine::idle_for_test();
         for id in [1, 2] {
             let task = tokio::spawn(std::future::pending());
-            streams.register("main", "fft", Stream { id, task, pending: Arc::default() }, &engine);
+            streams.register(
+                "main",
+                "fft",
+                Stream {
+                    id,
+                    task,
+                    pending: Arc::default(),
+                },
+                &engine,
+            );
         }
         streams.remove("main", 1, &engine);
         streams.remove("tray-menu", 2, &engine);

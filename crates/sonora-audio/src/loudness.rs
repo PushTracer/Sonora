@@ -318,7 +318,7 @@ impl EbuR128Meter {
 
     /// Feeds interleaved stereo `f32` frames into K-weighting loudness + 4x True Peak detectors.
     pub fn add_stereo_frames(&mut self, interleaved: &[f32]) {
-        for frame in interleaved.chunks_exact(2) {
+        for frame in interleaved.as_chunks::<2>().0 {
             let l = frame[0] as f64;
             let r = frame[1] as f64;
 
@@ -403,7 +403,8 @@ impl EbuR128Meter {
         if self.gated_3s_energies.len() < 2 {
             return 0.0;
         }
-        let abs_mean = self.gated_3s_energies.iter().sum::<f64>() / self.gated_3s_energies.len() as f64;
+        let abs_mean =
+            self.gated_3s_energies.iter().sum::<f64>() / self.gated_3s_energies.len() as f64;
         let rel_thresh_lufs = energy_to_lufs(abs_mean) + LRA_RELATIVE_GATE_OFFSET_LU;
         let rel_thresh_energy = lufs_to_energy(rel_thresh_lufs);
 
@@ -495,7 +496,8 @@ impl EbuR128Meter {
         if total_count == 0 {
             return None;
         }
-        let rel_thresh_lufs = energy_to_lufs(total_energy / total_count as f64) + RELATIVE_GATE_OFFSET_LU;
+        let rel_thresh_lufs =
+            energy_to_lufs(total_energy / total_count as f64) + RELATIVE_GATE_OFFSET_LU;
 
         let mut rel_energy = 0.0_f64;
         let mut rel_count = 0_u64;
@@ -670,7 +672,13 @@ impl TruePeakProtector {
 mod tests {
     use super::*;
 
-    fn gen_stereo_sine(sr: u32, freq_hz: f64, peak_dbfs: f64, secs: f64, stereo_both: bool) -> Vec<f32> {
+    fn gen_stereo_sine(
+        sr: u32,
+        freq_hz: f64,
+        peak_dbfs: f64,
+        secs: f64,
+        stereo_both: bool,
+    ) -> Vec<f32> {
         let amp = 10.0_f64.powf(peak_dbfs / 20.0);
         let frames = (sr as f64 * secs).round() as usize;
         let mut out = Vec::with_capacity(frames * 2);
@@ -702,9 +710,19 @@ mod tests {
         // At 997 Hz: ~ +0.69 dB; at 10 kHz: ~ +4.0 dB; at 20 Hz: attenuated (~ -6 dB).
         for sr in [44_100u32, 48_000, 96_000] {
             let (f1, f2) = build_bs1770_k_weighting(sr);
-            let db = |hz: f64| 20.0 * (f1.magnitude_at(hz, sr as f64) * f2.magnitude_at(hz, sr as f64)).log10();
-            assert!((db(997.0) - 0.69).abs() < 0.08, "sr={sr} @997Hz={}", db(997.0));
-            assert!((db(10_000.0) - 4.0).abs() < 0.15, "sr={sr} @10kHz={}", db(10_000.0));
+            let db = |hz: f64| {
+                20.0 * (f1.magnitude_at(hz, sr as f64) * f2.magnitude_at(hz, sr as f64)).log10()
+            };
+            assert!(
+                (db(997.0) - 0.69).abs() < 0.08,
+                "sr={sr} @997Hz={}",
+                db(997.0)
+            );
+            assert!(
+                (db(10_000.0) - 4.0).abs() < 0.15,
+                "sr={sr} @10kHz={}",
+                db(10_000.0)
+            );
             assert!(db(20.0) < -4.0, "sr={sr} @20Hz={}", db(20.0));
         }
     }
@@ -737,9 +755,15 @@ mod tests {
         // Vector 4: Absolute gate (-70 LUFS) — pure silence & -75 dBFS noise floor must return None!
         let mut m_sil = EbuR128Meter::new(48_000);
         m_sil.add_stereo_frames(&vec![0.0_f32; 48_000 * 2 * 3]);
-        assert!(m_sil.integrated_lufs().is_none(), "pure silence must be gated out");
+        assert!(
+            m_sil.integrated_lufs().is_none(),
+            "pure silence must be gated out"
+        );
         let sil_gain = compute_loudness_gain(None, 0.0, -14.0, DEFAULT_TRUE_PEAK_CEILING_DBTP);
-        assert_eq!(sil_gain.gain_linear, 1.0, "silence must receive unity gain (no boost)");
+        assert_eq!(
+            sil_gain.gain_linear, 1.0,
+            "silence must receive unity gain (no boost)"
+        );
 
         let mut m_sub = EbuR128Meter::new(48_000);
         m_sub.add_stereo_frames(&gen_stereo_sine(48_000, 997.0, -76.0, 3.0, true));
@@ -800,11 +824,18 @@ mod tests {
         let lufs_in = before.integrated_lufs().unwrap() as f32;
         let tp_in = before.true_peak_linear() as f32;
         let lra_in = before.loudness_range_lu();
-        assert!(lra_in > 5.0, "expected dynamic signal with LRA > 5 LU, got {lra_in}");
+        assert!(
+            lra_in > 5.0,
+            "expected dynamic signal with LRA > 5 LU, got {lra_in}"
+        );
 
-        let decision = compute_loudness_gain(Some(lufs_in), tp_in, -14.0, DEFAULT_TRUE_PEAK_CEILING_DBTP);
+        let decision =
+            compute_loudness_gain(Some(lufs_in), tp_in, -14.0, DEFAULT_TRUE_PEAK_CEILING_DBTP);
         // Apply constant static gain to the entire track.
-        let normalized: Vec<f32> = dyn_signal.iter().map(|&x| x * decision.gain_linear).collect();
+        let normalized: Vec<f32> = dyn_signal
+            .iter()
+            .map(|&x| x * decision.gain_linear)
+            .collect();
         let mut after = EbuR128Meter::new(sr);
         after.add_stereo_frames(&normalized);
 
@@ -841,8 +872,18 @@ mod tests {
         // Under BS.1770-4 relative gating (-10 LU), the -26 LUFS ballad is gated relative to -17 LUFS ungated avg?
         // Actually ungated avg of -14 and -26 is ~ -16.74 LUFS, rel gate = -26.74 LUFS, so BOTH pass and album ~ -16.74 LUFS!
         // Meanwhile Track 1 and Track 2 share the SAME album gain so their 12 dB artistic difference is preserved!
-        let g1 = compute_loudness_gain(Some(hist_album as f32), m1.true_peak_linear() as f32, -14.0, -1.0);
-        let g2 = compute_loudness_gain(Some(hist_album as f32), m2.true_peak_linear() as f32, -14.0, -1.0);
+        let g1 = compute_loudness_gain(
+            Some(hist_album as f32),
+            m1.true_peak_linear() as f32,
+            -14.0,
+            -1.0,
+        );
+        let g2 = compute_loudness_gain(
+            Some(hist_album as f32),
+            m2.true_peak_linear() as f32,
+            -14.0,
+            -1.0,
+        );
         assert!(
             (g1.gain_db - g2.gain_db).abs() < 0.05,
             "album mode should apply uniform album gain across tracks (when not peak limited)"

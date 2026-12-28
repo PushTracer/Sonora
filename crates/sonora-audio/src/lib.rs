@@ -9,8 +9,8 @@ pub mod source;
 
 pub use decoder::{DecodeStatus, DecoderBackend, SymphoniaDecoder};
 pub use dsp::{
-    equal_power_gains, soft_limit, volume_to_linear_gain, CrossfadeMixer, DspChain,
-    LoudnessConfig, MasterOutputDsp, TrackDsp,
+    equal_power_gains, soft_limit, volume_to_linear_gain, CrossfadeMixer, DspChain, LoudnessConfig,
+    MasterOutputDsp, TrackDsp,
 };
 pub use engine::{AudioCommand, AudioEngine, EngineEvent, StreamResolver};
 pub use fft::{SpectrumAnalyzer, FFT_BAND_COUNT, FFT_SIZE};

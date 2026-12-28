@@ -1,8 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const UPDATE_PREFERENCES_KEY: &str = "update_preferences";
-pub const OFFICIAL_RELEASES_PAGE_URL: &str =
-    "https://github.com/PushTracer/Sonora/releases/latest";
+pub const OFFICIAL_RELEASES_PAGE_URL: &str = "https://github.com/PushTracer/Sonora/releases/latest";
 pub const OFFICIAL_RELEASES_API_URL: &str =
     "https://api.github.com/repos/PushTracer/Sonora/releases/latest";
 

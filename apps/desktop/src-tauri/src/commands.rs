@@ -1,6 +1,6 @@
+pub mod floating;
 pub mod lyrics;
 pub mod media;
-pub mod floating;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -129,7 +129,10 @@ fn require_main(window: &tauri::WebviewWindow) -> Result<(), SonoraError> {
 }
 
 #[tauri::command]
-pub async fn auth_logout(window: tauri::WebviewWindow, state: State<'_, AppState>) -> Result<(), SonoraError> {
+pub async fn auth_logout(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<(), SonoraError> {
     require_main(&window)?;
     state.auth.logout().await
 }
@@ -341,19 +344,21 @@ pub async fn playlist_get_sync_link(
 ) -> Result<Option<PlaylistSyncLinkInfo>, SonoraError> {
     let link = state.db.get_playlist_sync_link(&playlist_id).await?;
     let active_mid = state.auth.active_account_mid().await;
-    Ok(link.and_then(|(account_mid, media_id, kind, folder_title, last_synced_at)| {
-        // Enforce account isolation: only surface sync link belonging to the active account.
-        if active_mid.is_some_and(|m| m != account_mid) {
-            return None;
-        }
-        Some(PlaylistSyncLinkInfo {
-            account_mid,
-            media_id,
-            kind,
-            folder_title,
-            last_synced_at,
-        })
-    }))
+    Ok(link.and_then(
+        |(account_mid, media_id, kind, folder_title, last_synced_at)| {
+            // Enforce account isolation: only surface sync link belonging to the active account.
+            if active_mid.is_some_and(|m| m != account_mid) {
+                return None;
+            }
+            Some(PlaylistSyncLinkInfo {
+                account_mid,
+                media_id,
+                kind,
+                folder_title,
+                last_synced_at,
+            })
+        },
+    ))
 }
 
 #[tauri::command]
@@ -390,7 +395,7 @@ pub async fn library_preview_replace_track(
 }
 
 #[tauri::command]
-pub async fn undo_replacement(state:State<'_,AppState>)->Result<usize,SonoraError>{
+pub async fn undo_replacement(state: State<'_, AppState>) -> Result<usize, SonoraError> {
     state.db.undo_replacement().await
 }
 
@@ -534,8 +539,18 @@ pub async fn playlist_create(
     description: String,
 ) -> Result<LocalPlaylist, SonoraError> {
     let now = now_secs();
-    let id = format!("pl_{}_{}", now, (SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().subsec_nanos()));
-    state.db.create_local_playlist(&id, &title, &description, now).await
+    let id = format!(
+        "pl_{}_{}",
+        now,
+        (SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .subsec_nanos())
+    );
+    state
+        .db
+        .create_local_playlist(&id, &title, &description, now)
+        .await
 }
 
 #[tauri::command]
@@ -583,7 +598,10 @@ pub async fn playlist_rename(
     id: String,
     title: String,
 ) -> Result<(), SonoraError> {
-    state.db.rename_local_playlist(&id, &title, now_secs()).await
+    state
+        .db
+        .rename_local_playlist(&id, &title, now_secs())
+        .await
 }
 
 #[tauri::command]
@@ -684,10 +702,7 @@ pub async fn library_list_tags(
     state: State<'_, AppState>,
     playlist_id: Option<String>,
 ) -> Result<Vec<TagSummary>, SonoraError> {
-    state
-        .db
-        .list_all_library_tags(playlist_id.as_deref())
-        .await
+    state.db.list_all_library_tags(playlist_id.as_deref()).await
 }
 
 #[tauri::command]
@@ -748,7 +763,15 @@ pub async fn smart_playlist_create(
     );
     state
         .db
-        .create_smart_playlist(&id, &title, &description, &rule_set, sort_by, limit_count, now)
+        .create_smart_playlist(
+            &id,
+            &title,
+            &description,
+            &rule_set,
+            sort_by,
+            limit_count,
+            now,
+        )
         .await
 }
 
@@ -814,7 +837,9 @@ pub async fn playlist_import_items(
     also_add_to_default: Option<bool>,
 ) -> Result<LocalPlaylist, SonoraError> {
     if items.is_empty() {
-        return Err(SonoraError::InvalidInput("no tracks selected to import".into()));
+        return Err(SonoraError::InvalidInput(
+            "no tracks selected to import".into(),
+        ));
     }
 
     let now = now_secs();
@@ -904,7 +929,10 @@ pub async fn player_jump_queue(
     state: State<'_, AppState>,
     index: usize,
 ) -> Result<(), SonoraError> {
-    state.audio.send_command(AudioCommand::JumpQueue(index)).await
+    state
+        .audio
+        .send_command(AudioCommand::JumpQueue(index))
+        .await
 }
 
 #[tauri::command]
@@ -998,38 +1026,73 @@ pub async fn player_set_skip_on_error(
 
 #[tauri::command]
 pub async fn player_practice_loop(
-    state: State<'_, AppState>, bvid: String, cid: i64, bounds: Option<(u64,u64)>,
+    state: State<'_, AppState>,
+    bvid: String,
+    cid: i64,
+    bounds: Option<(u64, u64)>,
 ) -> Result<(), SonoraError> {
-    if let Some((start,end)) = bounds {
+    if let Some((start, end)) = bounds {
         let snap = state.audio.snapshot().await;
-        let track = snap.current_track.filter(|t| t.bvid == bvid && t.cid == cid)
+        let track = snap
+            .current_track
+            .filter(|t| t.bvid == bvid && t.cid == cid)
             .ok_or_else(|| SonoraError::InvalidInput("曲目已切换".into()))?;
-        let valid = |ms| track.clip_segments.is_empty() || track.clip_segments.iter().any(|s| s.start_ms <= ms && ms < s.end_ms);
-        if end.saturating_sub(start) < 500 || end > snap.duration_ms || !valid(start) || !valid(end-1) {
-            return Err(SonoraError::InvalidInput("请选择有效片段内相隔至少半秒的两个时间点".into()));
+        let valid = |ms| {
+            track.clip_segments.is_empty()
+                || track
+                    .clip_segments
+                    .iter()
+                    .any(|s| s.start_ms <= ms && ms < s.end_ms)
+        };
+        if end.saturating_sub(start) < 500
+            || end > snap.duration_ms
+            || !valid(start)
+            || !valid(end - 1)
+        {
+            return Err(SonoraError::InvalidInput(
+                "请选择有效片段内相隔至少半秒的两个时间点".into(),
+            ));
         }
     }
-    state.audio.send_command(AudioCommand::PracticeLoop{bvid,cid,bounds}).await
+    state
+        .audio
+        .send_command(AudioCommand::PracticeLoop { bvid, cid, bounds })
+        .await
 }
 
 #[tauri::command]
-pub async fn player_sleep_timer(state: State<'_, AppState>, minutes: Option<u32>) -> Result<(), SonoraError> {
+pub async fn player_sleep_timer(
+    state: State<'_, AppState>,
+    minutes: Option<u32>,
+) -> Result<(), SonoraError> {
     if minutes.is_some_and(|m| !(1..=1440).contains(&m)) {
-        return Err(SonoraError::InvalidInput("定时范围为 1 至 1440 分钟".into()));
+        return Err(SonoraError::InvalidInput(
+            "定时范围为 1 至 1440 分钟".into(),
+        ));
     }
-    state.audio.send_command(AudioCommand::SleepTimer(minutes.map(|m|
-        std::time::Duration::from_secs(u64::from(m)*60)))).await
+    state
+        .audio
+        .send_command(AudioCommand::SleepTimer(
+            minutes.map(|m| std::time::Duration::from_secs(u64::from(m) * 60)),
+        ))
+        .await
 }
 
 #[tauri::command]
 pub async fn player_seek(state: State<'_, AppState>, position_ms: u64) -> Result<(), SonoraError> {
-    state.audio.send_command(AudioCommand::Seek(position_ms)).await
+    state
+        .audio
+        .send_command(AudioCommand::Seek(position_ms))
+        .await
 }
 
 #[tauri::command]
 pub async fn player_set_volume(state: State<'_, AppState>, volume: f32) -> Result<(), SonoraError> {
     let clamped = volume.clamp(0.0, 1.0);
-    state.audio.send_command(AudioCommand::SetVolume(clamped)).await?;
+    state
+        .audio
+        .send_command(AudioCommand::SetVolume(clamped))
+        .await?;
     let mut settings = state.db.get_settings().await?;
     settings.volume = clamped;
     state.db.save_settings(&settings, now_secs()).await
@@ -1041,7 +1104,10 @@ pub async fn player_set_mute(state: State<'_, AppState>, muted: bool) -> Result<
 }
 
 #[tauri::command]
-pub async fn player_set_mode(state: State<'_, AppState>, mode: PlayMode) -> Result<(), SonoraError> {
+pub async fn player_set_mode(
+    state: State<'_, AppState>,
+    mode: PlayMode,
+) -> Result<(), SonoraError> {
     state.audio.send_command(AudioCommand::SetMode(mode)).await
 }
 
@@ -1067,11 +1133,11 @@ pub async fn player_set_quality_pref(
 }
 
 #[tauri::command]
-pub async fn player_set_eq(
-    state: State<'_, AppState>,
-    eq: EqSettings,
-) -> Result<(), SonoraError> {
-    state.audio.send_command(AudioCommand::SetEq(eq.clone())).await?;
+pub async fn player_set_eq(state: State<'_, AppState>, eq: EqSettings) -> Result<(), SonoraError> {
+    state
+        .audio
+        .send_command(AudioCommand::SetEq(eq.clone()))
+        .await?;
     let mut settings = state.db.get_settings().await?;
     settings.eq = eq;
     state.db.save_settings(&settings, now_secs()).await
@@ -1177,7 +1243,10 @@ pub async fn player_set_crossfade(
     secs: f32,
 ) -> Result<(), SonoraError> {
     let clamped = secs.clamp(0.0, 12.0);
-    state.audio.send_command(AudioCommand::SetCrossfadeSecs(clamped)).await?;
+    state
+        .audio
+        .send_command(AudioCommand::SetCrossfadeSecs(clamped))
+        .await?;
     let mut settings = state.db.get_settings().await?;
     settings.crossfade_secs = clamped;
     state.db.save_settings(&settings, now_secs()).await
@@ -1215,14 +1284,33 @@ pub async fn track_clip_get(
 }
 
 #[tauri::command]
-pub async fn split_album(state: State<'_, AppState>, bvid:String, title:String, cuts:Vec<sonora_store::db::studio::Cut>)->Result<LocalPlaylist,SonoraError>{
-    state.db.split_album(&bvid,title.trim(),cuts,now_secs()).await
+pub async fn split_album(
+    state: State<'_, AppState>,
+    bvid: String,
+    title: String,
+    cuts: Vec<sonora_store::db::studio::Cut>,
+) -> Result<LocalPlaylist, SonoraError> {
+    state
+        .db
+        .split_album(&bvid, title.trim(), cuts, now_secs())
+        .await
 }
 
 #[tauri::command]
-pub async fn album_marks(state:State<'_,AppState>,bvid:String,cid:i64,subtitle:bool)->Result<String,SonoraError>{
-    if subtitle {return Ok(state.bili.fetch_bili_cc_subtitle(&bvid,cid).await?.unwrap_or_default())}
-    state.bili.chapter_marks(&bvid,cid).await
+pub async fn album_marks(
+    state: State<'_, AppState>,
+    bvid: String,
+    cid: i64,
+    subtitle: bool,
+) -> Result<String, SonoraError> {
+    if subtitle {
+        return Ok(state
+            .bili
+            .fetch_bili_cc_subtitle(&bvid, cid)
+            .await?
+            .unwrap_or_default());
+    }
+    state.bili.chapter_marks(&bvid, cid).await
 }
 
 #[tauri::command]
@@ -1332,13 +1420,7 @@ pub async fn search_bili(
 
     let result = tokio::select! {
         biased;
-        changed = cancel_rx.changed() => {
-            if changed.is_ok() && *cancel_rx.borrow() {
-                Err(SonoraError::Cancelled)
-            } else {
-                Err(SonoraError::Cancelled)
-            }
-        }
+        _ = cancel_rx.changed() => Err(SonoraError::Cancelled),
         res = state.bili.search_videos(&keyword, page.max(1)) => res,
     };
     state.search_cancel.finish(&scope_key, token_id);
@@ -1353,10 +1435,7 @@ pub async fn search_bili(
 }
 
 #[tauri::command]
-pub fn search_cancel(
-    state: State<'_, AppState>,
-    scope: Option<String>,
-) -> Result<(), SonoraError> {
+pub fn search_cancel(state: State<'_, AppState>, scope: Option<String>) -> Result<(), SonoraError> {
     let scope_key = scope
         .as_deref()
         .map(str::trim)
@@ -1395,10 +1474,7 @@ pub async fn resolve_bili_video(
                     resolved.track.palette = palette;
                 }
             }
-            Err(e) => warn!(
-                "failed to cache cover for {}: {e}",
-                resolved.track.bvid
-            ),
+            Err(e) => warn!("failed to cache cover for {}: {e}", resolved.track.bvid),
         }
     }
     state.db.upsert_track(&resolved.track).await?;
@@ -1439,7 +1515,7 @@ pub async fn video_get_parts(
 
 #[tauri::command]
 pub async fn lyrics_get(
-    window:tauri::WebviewWindow,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     bvid: String,
     cid: i64,
@@ -1461,16 +1537,47 @@ pub async fn lyrics_get(
     }
 
     let now = now_secs();
-    if bvid.starts_with("local_") && !force { return Ok(LyricsEntry{track_key,source:"none".into(),format:"plain".into(),content:String::new(),offset_ms:0,updated_at:now}) }
-    let (title, artist) = clean_music_title(&title,&owner_name);
-    let duration = state.audio.snapshot().await.current_track
-        .filter(|t| t.bvid==bvid && t.cid==cid).map_or(0,|t|t.duration_sec as i64);
-    let candidates=lyrics::search(&state,lyrics::Query{title:&title,artist:&artist,video:Some((&bvid,cid)),duration}, &format!("auto:{}",window.label())).await?;
-    if let Some(best)=candidates.into_iter().next(){
-        let synced=best.synced_lyrics.filter(|s|!s.trim().is_empty());
-        let format=if synced.is_some(){"lrc"}else{"plain"};
-        if let Some(content)=synced.or(best.plain_lyrics){
-            let entry=LyricsEntry{track_key,source:best.source,format:format.into(),content,offset_ms:0,updated_at:now};
+    if bvid.starts_with("local_") && !force {
+        return Ok(LyricsEntry {
+            track_key,
+            source: "none".into(),
+            format: "plain".into(),
+            content: String::new(),
+            offset_ms: 0,
+            updated_at: now,
+        });
+    }
+    let (title, artist) = clean_music_title(&title, &owner_name);
+    let duration = state
+        .audio
+        .snapshot()
+        .await
+        .current_track
+        .filter(|t| t.bvid == bvid && t.cid == cid)
+        .map_or(0, |t| t.duration_sec);
+    let candidates = lyrics::search(
+        &state,
+        lyrics::Query {
+            title: &title,
+            artist: &artist,
+            video: Some((&bvid, cid)),
+            duration,
+        },
+        &format!("auto:{}", window.label()),
+    )
+    .await?;
+    if let Some(best) = candidates.into_iter().next() {
+        let synced = best.synced_lyrics.filter(|s| !s.trim().is_empty());
+        let format = if synced.is_some() { "lrc" } else { "plain" };
+        if let Some(content) = synced.or(best.plain_lyrics) {
+            let entry = LyricsEntry {
+                track_key,
+                source: best.source,
+                format: format.into(),
+                content,
+                offset_ms: 0,
+                updated_at: now,
+            };
             return state.db.upsert_online_lyrics_safe(&entry).await;
         }
     }
@@ -1503,10 +1610,25 @@ pub async fn lyrics_preview_refresh(
     title: String,
     owner_name: String,
 ) -> Result<Vec<LyricsCandidate>, SonoraError> {
-    let duration = state.audio.snapshot().await.current_track
-        .filter(|t|t.bvid==bvid && t.cid==cid).map_or(0,|t|t.duration_sec as i64);
-    let (title,artist)=clean_music_title(&title,&owner_name);
-    lyrics::search(&state,lyrics::Query{title:&title,artist:&artist,video:Some((&bvid,cid)),duration},"lyrics").await
+    let duration = state
+        .audio
+        .snapshot()
+        .await
+        .current_track
+        .filter(|t| t.bvid == bvid && t.cid == cid)
+        .map_or(0, |t| t.duration_sec);
+    let (title, artist) = clean_music_title(&title, &owner_name);
+    lyrics::search(
+        &state,
+        lyrics::Query {
+            title: &title,
+            artist: &artist,
+            video: Some((&bvid, cid)),
+            duration,
+        },
+        "lyrics",
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1515,8 +1637,18 @@ pub async fn lyrics_search_candidates(
     query: String,
     artist: Option<String>,
 ) -> Result<Vec<LyricsCandidate>, SonoraError> {
-    let duration=state.audio.snapshot().await.duration_ms as i64/1000;
-    lyrics::search(&state,lyrics::Query{title:&query,artist:artist.as_deref().unwrap_or(""),video:None,duration},"lyrics").await
+    let duration = state.audio.snapshot().await.duration_ms as i64 / 1000;
+    lyrics::search(
+        &state,
+        lyrics::Query {
+            title: &query,
+            artist: artist.as_deref().unwrap_or(""),
+            video: None,
+            duration,
+        },
+        "lyrics",
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1525,7 +1657,14 @@ pub async fn lyrics_select_candidate(
     track_key: String,
     candidate: LyricsCandidate,
 ) -> Result<LyricsEntry, SonoraError> {
-    if state.db.get_settings().await?.lyric_locks.get(&track_key).is_some_and(|s| s!=&candidate.source){
+    if state
+        .db
+        .get_settings()
+        .await?
+        .lyric_locks
+        .get(&track_key)
+        .is_some_and(|s| s != &candidate.source)
+    {
         return Err(SonoraError::InvalidInput("请先解锁当前歌词来源".into()));
     }
     let format = if candidate.synced_lyrics.is_some() {
@@ -1538,7 +1677,9 @@ pub async fn lyrics_select_candidate(
         .or(candidate.plain_lyrics)
         .unwrap_or_default();
     if content.trim().is_empty() {
-        return Err(SonoraError::InvalidInput("候选歌词内容为空，未替换当前歌词".into()));
+        return Err(SonoraError::InvalidInput(
+            "候选歌词内容为空，未替换当前歌词".into(),
+        ));
     }
     let entry = LyricsEntry {
         track_key,
@@ -1557,7 +1698,10 @@ pub async fn lyrics_set_offset(
     track_key: String,
     offset_ms: i64,
 ) -> Result<(), SonoraError> {
-    state.db.set_lyrics_offset(&track_key, offset_ms, now_secs()).await
+    state
+        .db
+        .set_lyrics_offset(&track_key, offset_ms, now_secs())
+        .await
 }
 
 #[tauri::command]
@@ -1653,11 +1797,16 @@ pub async fn settings_update(
         .send_command(AudioCommand::SetSkipOnError(settings.skip_on_error))
         .await;
     state.db.save_settings(&settings, now_secs()).await?;
-    let _ = state.cache.evict_covers_lru(settings.cover_cache_limit_bytes);
+    let _ = state
+        .cache
+        .evict_covers_lru(settings.cover_cache_limit_bytes);
     let _ = state
         .db
-        .reconcile_audio_cache(state.cache.audio_dir(), settings.audio_cache_limit_bytes,
-            &state.audio.protected_cache_keys()?)
+        .reconcile_audio_cache(
+            state.cache.audio_dir(),
+            settings.audio_cache_limit_bytes,
+            &state.audio.protected_cache_keys()?,
+        )
         .await;
     Ok(())
 }
@@ -1666,7 +1815,8 @@ pub async fn settings_update(
 pub async fn cache_get_stats(state: State<'_, AppState>) -> Result<CacheStats, SonoraError> {
     let cache = state.cache.clone();
     tokio::task::spawn_blocking(move || cache.get_stats())
-        .await.map_err(|e| SonoraError::Cache(e.to_string()))?
+        .await
+        .map_err(|e| SonoraError::Cache(e.to_string()))?
 }
 
 #[tauri::command]
@@ -1688,7 +1838,9 @@ pub async fn cache_clear(
             cache.clear_audio_except(&protected)?;
         }
         Ok::<_, SonoraError>((cache.get_stats()?, protected))
-    }).await.map_err(|e| SonoraError::Cache(e.to_string()))??;
+    })
+    .await
+    .map_err(|e| SonoraError::Cache(e.to_string()))??;
     if audio {
         protected.extend(state.audio.protected_cache_keys()?);
         state.db.clear_audio_cache_except(&protected).await?;
@@ -1697,7 +1849,10 @@ pub async fn cache_clear(
 }
 
 #[tauri::command]
-pub async fn ui_set_visibility(state: State<'_, AppState>, visible: bool) -> Result<(), SonoraError> {
+pub async fn ui_set_visibility(
+    state: State<'_, AppState>,
+    visible: bool,
+) -> Result<(), SonoraError> {
     state.audio.set_ui_visible(visible);
     if !visible {
         let perf = state.perf.clone();
@@ -1736,13 +1891,19 @@ pub async fn app_quit(app: AppHandle) {
     let state = app.state::<AppState>();
     let db = state.db.clone();
     let audio = state.audio.clone();
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2),
-        crate::persist_playback_session(&db, &audio)).await;
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        crate::persist_playback_session(&db, &audio),
+    )
+    .await;
     app.exit(0);
 }
 
 #[tauri::command]
-pub async fn perf_get_metrics(window: tauri::WebviewWindow, state: State<'_, AppState>) -> Result<PerfMetrics, SonoraError> {
+pub async fn perf_get_metrics(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<PerfMetrics, SonoraError> {
     if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
         return Err(SonoraError::Cancelled);
     }
@@ -1796,7 +1957,9 @@ pub async fn perf_monitor_set_open(
 // ---- Theme Studio & Community Theme Plugins ----
 
 #[tauri::command]
-pub async fn theme_list_installed(state: State<'_, AppState>) -> Result<Vec<ThemeManifest>, SonoraError> {
+pub async fn theme_list_installed(
+    state: State<'_, AppState>,
+) -> Result<Vec<ThemeManifest>, SonoraError> {
     state.themes.list_all_themes(&state.db).await
 }
 
@@ -1853,7 +2016,10 @@ pub async fn theme_save_custom(
 }
 
 #[tauri::command]
-pub async fn theme_delete(state: State<'_, AppState>, id: String) -> Result<ThemeManifest, SonoraError> {
+pub async fn theme_delete(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<ThemeManifest, SonoraError> {
     if builtin_themes().iter().any(|t| t.id == id) {
         return Err(SonoraError::InvalidInput("内置主题不可删除".into()));
     }
@@ -1874,7 +2040,10 @@ pub async fn theme_delete(state: State<'_, AppState>, id: String) -> Result<Them
 }
 
 #[tauri::command]
-pub async fn theme_export_json(state: State<'_, AppState>, id: String) -> Result<String, SonoraError> {
+pub async fn theme_export_json(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<String, SonoraError> {
     let mut theme = state
         .themes
         .find_theme(&state.db, &id)
@@ -1975,20 +2144,30 @@ pub async fn theme_source_toggle(
 }
 
 #[tauri::command]
-pub async fn theme_source_remove(state: State<'_, AppState>, id: String) -> Result<(), SonoraError> {
+pub async fn theme_source_remove(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), SonoraError> {
     state.db.delete_theme_source(&id).await
 }
 
 #[tauri::command]
-pub async fn theme_catalog_fetch(state: State<'_, AppState>) -> Result<ThemeCatalogResult, SonoraError> {
+pub async fn theme_catalog_fetch(
+    state: State<'_, AppState>,
+) -> Result<ThemeCatalogResult, SonoraError> {
     state.themes.fetch_catalog(&state.db).await
 }
 
 #[tauri::command]
-pub async fn theme_rollback(state:State<'_,AppState>,id:String)->Result<ThemeManifest,SonoraError>{
-    let theme=state.themes.rollback(&state.db,&id,now_secs()).await?;
-    if state.db.get_settings().await?.active_theme_id==id {
-        let _=state.sync_tx.send(SyncEvent::ThemeChanged{theme:theme.clone()});
+pub async fn theme_rollback(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<ThemeManifest, SonoraError> {
+    let theme = state.themes.rollback(&state.db, &id, now_secs()).await?;
+    if state.db.get_settings().await?.active_theme_id == id {
+        let _ = state.sync_tx.send(SyncEvent::ThemeChanged {
+            theme: theme.clone(),
+        });
     }
     Ok(theme)
 }
@@ -2001,7 +2180,10 @@ pub async fn theme_install_from_url(
     apply_immediately: Option<bool>,
 ) -> Result<ThemeManifest, SonoraError> {
     let now = now_secs();
-    let theme = state.themes.install_from_url(&state.db, &url, &source_id, now).await?;
+    let theme = state
+        .themes
+        .install_from_url(&state.db, &url, &source_id, now)
+        .await?;
     if apply_immediately.unwrap_or(true) {
         let mut settings = state.db.get_settings().await?;
         settings.active_theme_id = theme.id.clone();

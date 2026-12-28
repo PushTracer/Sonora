@@ -43,34 +43,59 @@ impl PrepareContext {
         let album_key = track.bvid.clone();
         let cached_loudness = self
             .rt
-            .block_on(self.resolver.load_loudness(
-                track_key,
-                album_key,
-                self.loudness_mode,
-            ))
+            .block_on(
+                self.resolver
+                    .load_loudness(track_key, album_key, self.loudness_mode),
+            )
             .ok()
             .flatten();
 
-        let local=|| -> Result<PreparedTrack,SonoraError>{
-            let file=self.rt.block_on(self.resolver.local_file(track.bvid.clone(),track.cid)).ok_or_else(||SonoraError::NotFound("本地文件失效，请重新扫描目录".into()))?;
-            let total_bytes=file.metadata().map(|m|m.len()).unwrap_or_default();
-            let decoder=SymphoniaDecoder::open(Box::new(file),None)?;
+        let local = || -> Result<PreparedTrack, SonoraError> {
+            let file = self
+                .rt
+                .block_on(self.resolver.local_file(track.bvid.clone(), track.cid))
+                .ok_or_else(|| SonoraError::NotFound("本地文件失效，请重新扫描目录".into()))?;
+            let total_bytes = file.metadata().map(|m| m.len()).unwrap_or_default();
+            let decoder = SymphoniaDecoder::open(Box::new(file), None)?;
             check_cancel()?;
-            let duration=decoder.duration_ms().unwrap_or(track.duration_sec.max(0) as u64 *1000);
-            let quality=AudioQualityInfo{codec_id:0,codec_label:"本地音频".into(),sample_rate:decoder.sample_rate(),bit_depth:decoder.bit_depth(),bitrate_kbps:(total_bytes.saturating_mul(8)/duration.max(1)) as u32,cdn_host:String::new(),is_fallback:!track.bvid.starts_with("local_")};
-            Ok(PreparedTrack{track:track.clone(),decoder:Box::new(decoder),quality,quality_pref:pref,stream_duration_ms:duration,buffered_bytes:Arc::new(AtomicU64::new(total_bytes)),total_bytes,cached_loudness,cancel_token:cancel.clone()})
+            let duration = decoder
+                .duration_ms()
+                .unwrap_or(track.duration_sec.max(0) as u64 * 1000);
+            let quality = AudioQualityInfo {
+                codec_id: 0,
+                codec_label: "本地音频".into(),
+                sample_rate: decoder.sample_rate(),
+                bit_depth: decoder.bit_depth(),
+                bitrate_kbps: (total_bytes.saturating_mul(8) / duration.max(1)) as u32,
+                cdn_host: String::new(),
+                is_fallback: !track.bvid.starts_with("local_"),
+            };
+            Ok(PreparedTrack {
+                track: track.clone(),
+                decoder: Box::new(decoder),
+                quality,
+                quality_pref: pref,
+                stream_duration_ms: duration,
+                buffered_bytes: Arc::new(AtomicU64::new(total_bytes)),
+                total_bytes,
+                cached_loudness,
+                cancel_token: cancel.clone(),
+            })
         };
-        if track.bvid.starts_with("local_"){return local()}
+        if track.bvid.starts_with("local_") {
+            return local();
+        }
         let tiers = quality_downgrade_chain(pref);
         let mut tried_codecs: Vec<u32> = Vec::new();
         let mut last_err: Option<SonoraError> = None;
 
         for (tier_idx, tier_pref) in tiers.into_iter().enumerate() {
             check_cancel()?;
-            let stream = match self
-                .rt
-                .block_on(self.resolver.resolve(track.bvid.clone(), track.cid, tier_pref))
-            {
+            let stream = match self.rt.block_on(self.resolver.resolve(
+                track.bvid.clone(),
+                track.cid,
+                tier_pref,
+            )) {
                 Ok(s) => s,
                 Err(e) => {
                     let kind = e.playback_error_kind();
@@ -80,7 +105,9 @@ impl PrepareContext {
                             | PlaybackErrorKind::AuthExpired
                             | PlaybackErrorKind::NetworkOffline
                     ) {
-                        if kind!=PlaybackErrorKind::Cancelled {return local().map_err(|_|e)}
+                        if kind != PlaybackErrorKind::Cancelled {
+                            return local().map_err(|_| e);
+                        }
                         return Err(e);
                     }
                     warn!(
@@ -143,7 +170,12 @@ impl PrepareContext {
                 )?;
                 #[cfg(test)]
                 if track.bvid == "BV1_BENCH" {
-                    eprint!("stages_us {} {} {} ", resolved.as_micros(), (opened-resolved).as_micros(), (begin.elapsed()-opened).as_micros());
+                    eprint!(
+                        "stages_us {} {} {} ",
+                        resolved.as_micros(),
+                        (opened - resolved).as_micros(),
+                        (begin.elapsed() - opened).as_micros()
+                    );
                 }
                 Ok((decoder, buffered_bytes, total_bytes))
             });
@@ -191,9 +223,10 @@ impl PrepareContext {
             }
         }
 
-        if let Ok(prepared)=local(){return Ok(prepared)}
-        Err(last_err.unwrap_or_else(|| {
-            SonoraError::NotFound("no playable audio quality available".into())
-        }))
+        if let Ok(prepared) = local() {
+            return Ok(prepared);
+        }
+        Err(last_err
+            .unwrap_or_else(|| SonoraError::NotFound("no playable audio quality available".into())))
     }
 }

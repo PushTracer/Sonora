@@ -7,7 +7,10 @@ pub async fn play_history_list(
     limit: Option<i64>,
 ) -> Result<Vec<PlayHistoryEntry>, SonoraError> {
     require_main(&window)?;
-    state.db.list_play_history(limit.unwrap_or(50).clamp(1, 500)).await
+    state
+        .db
+        .list_play_history(limit.unwrap_or(50).clamp(1, 500))
+        .await
 }
 
 #[tauri::command]

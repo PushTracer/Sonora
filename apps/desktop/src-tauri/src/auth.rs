@@ -195,9 +195,7 @@ impl AuthManager {
                 if !snap.has_credentials {
                     return Err(SonoraError::AuthRequired);
                 }
-                snap.account
-                    .map(|a| a.mid)
-                    .ok_or(SonoraError::AuthRequired)
+                snap.account.map(|a| a.mid).ok_or(SonoraError::AuthRequired)
             }
         }
     }
@@ -212,11 +210,7 @@ impl AuthManager {
                 | AuthLifecycleState::LocalProfile
                 | AuthLifecycleState::Offline
         ) && snap.account.is_some();
-        let is_vip = is_logged_in
-            && snap
-                .account
-                .as_ref()
-                .is_some_and(|a| a.vip.is_vip());
+        let is_vip = is_logged_in && snap.account.as_ref().is_some_and(|a| a.vip.is_vip());
         let _ = self.sync_tx.send(SyncEvent::AccountUpdated {
             is_logged_in,
             is_vip,
@@ -419,12 +413,11 @@ impl AuthManager {
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .is_err()
             {
-                return Err(SonoraError::RateLimited { retry_after_ms: 500 });
+                return Err(SonoraError::RateLimited {
+                    retry_after_ms: 500,
+                });
             }
-            (
-                active.cancel_tx.subscribe(),
-                active.poll_in_flight.clone(),
-            )
+            (active.cancel_tx.subscribe(), active.poll_in_flight.clone())
         };
         let _flight_guard = PollFlightGuard { flag: flight_flag };
 
@@ -455,10 +448,7 @@ impl AuthManager {
             QrPollOutcome::Scanned => Ok(QrPollStatus::Scanned),
             QrPollOutcome::Expired => {
                 let mut guard = self.qr_session.lock().await;
-                if guard
-                    .as_ref()
-                    .is_some_and(|a| a.qrcode_key == qrcode_key)
-                {
+                if guard.as_ref().is_some_and(|a| a.qrcode_key == qrcode_key) {
                     guard.take();
                 }
                 Ok(QrPollStatus::Expired)
@@ -482,13 +472,7 @@ impl AuthManager {
                 // Bump epoch so any prior in-flight verification/sync for an older account is discarded.
                 self.epoch.fetch_add(1, Ordering::AcqRel);
 
-                let prev_mid = self
-                    .state
-                    .read()
-                    .await
-                    .account
-                    .as_ref()
-                    .map(|a| a.mid);
+                let prev_mid = self.state.read().await.account.as_ref().map(|a| a.mid);
                 if prev_mid.is_some_and(|m| m != account.mid) {
                     self.db
                         .clear_remote_state_for_other_accounts(account.mid)
@@ -591,24 +575,25 @@ mod tests {
                     let first_line = req.lines().next().unwrap_or("");
                     let path = first_line.split_whitespace().nth(1).unwrap_or("/");
 
-                    let (status, extra_headers, body) =
-                        if path.starts_with("/x/passport-login/web/qrcode/generate") {
-                            let idx = st.poll_calls.load(Ordering::SeqCst);
-                            (
-                                "200 OK",
-                                String::new(),
-                                format!(
-                                    r#"{{"code":0,"message":"0","data":{{"url":"https://passport.bilibili.com/h5-app/passport/login/scan?key=k{idx}","qrcode_key":"qr_key_{idx}"}}}}"#
-                                ),
-                            )
-                        } else if path.starts_with("/x/passport-login/web/qrcode/poll") {
-                            st.poll_calls.fetch_add(1, Ordering::SeqCst);
-                            let delay = st.poll_delay_ms.load(Ordering::SeqCst);
-                            if delay > 0 {
-                                tokio::time::sleep(Duration::from_millis(delay)).await;
-                            }
-                            let mode = st.poll_mode.lock().unwrap().clone();
-                            match mode.as_str() {
+                    let (status, extra_headers, body) = if path
+                        .starts_with("/x/passport-login/web/qrcode/generate")
+                    {
+                        let idx = st.poll_calls.load(Ordering::SeqCst);
+                        (
+                            "200 OK",
+                            String::new(),
+                            format!(
+                                r#"{{"code":0,"message":"0","data":{{"url":"https://passport.bilibili.com/h5-app/passport/login/scan?key=k{idx}","qrcode_key":"qr_key_{idx}"}}}}"#
+                            ),
+                        )
+                    } else if path.starts_with("/x/passport-login/web/qrcode/poll") {
+                        st.poll_calls.fetch_add(1, Ordering::SeqCst);
+                        let delay = st.poll_delay_ms.load(Ordering::SeqCst);
+                        if delay > 0 {
+                            tokio::time::sleep(Duration::from_millis(delay)).await;
+                        }
+                        let mode = st.poll_mode.lock().unwrap().clone();
+                        match mode.as_str() {
                                 "waiting" => (
                                     "200 OK",
                                     String::new(),
@@ -630,9 +615,9 @@ mod tests {
                                     r#"{"code":0,"message":"0","data":{"code":0,"url":"https://passport.bilibili.com/cross?DedeUserID=202&DedeUserID__ckMd5=md5b","refresh_token":"rt_b"}}"#.to_string(),
                                 ),
                             }
-                        } else if path.starts_with("/x/web-interface/nav") {
-                            let mode = st.nav_mode.lock().unwrap().clone();
-                            match mode.as_str() {
+                    } else if path.starts_with("/x/web-interface/nav") {
+                        let mode = st.nav_mode.lock().unwrap().clone();
+                        match mode.as_str() {
                                 "account_a" => (
                                     "200 OK",
                                     String::new(),
@@ -654,18 +639,18 @@ mod tests {
                                     r#"{"code":-503,"message":"offline"}"#.to_string(),
                                 ),
                             }
-                        } else if path.starts_with("/x/passport-login/web/cookie/info") {
-                            let needs = st.cookie_needs_refresh.load(Ordering::SeqCst);
-                            (
-                                "200 OK",
-                                String::new(),
-                                format!(
-                                    r#"{{"code":0,"message":"0","data":{{"refresh":{needs},"timestamp":1760000000}}}}"#
-                                ),
-                            )
-                        } else {
-                            ("404 Not Found", String::new(), "{}".to_string())
-                        };
+                    } else if path.starts_with("/x/passport-login/web/cookie/info") {
+                        let needs = st.cookie_needs_refresh.load(Ordering::SeqCst);
+                        (
+                            "200 OK",
+                            String::new(),
+                            format!(
+                                r#"{{"code":0,"message":"0","data":{{"refresh":{needs},"timestamp":1760000000}}}}"#
+                            ),
+                        )
+                    } else {
+                        ("404 Not Found", String::new(), "{}".to_string())
+                    };
 
                     let resp = format!(
                         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -693,8 +678,8 @@ mod tests {
         let bili = BiliClient::new_with_base_urls(&base, &base).unwrap();
         let keychain: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::default());
         let (sync_tx, _) = broadcast::channel(32);
-        let auth = AuthManager::new_and_hydrate(db.clone(), bili, keychain.clone(), None, sync_tx)
-            .await;
+        let auth =
+            AuthManager::new_and_hydrate(db.clone(), bili, keychain.clone(), None, sync_tx).await;
 
         // 1. Overlapping polls for the same QR session are strictly blocked.
         let qr = auth.generate_qr().await.unwrap();
@@ -728,9 +713,18 @@ mod tests {
         auth.cancel_qr().await;
         let cancel_res = h_cancel.await.unwrap().unwrap();
         assert_eq!(cancel_res, QrPollStatus::Cancelled);
-        assert!(t0.elapsed() < Duration::from_millis(350), "cancel must abort promptly");
-        assert!(keychain.load().unwrap().is_none(), "cancelled poll must not save creds");
-        assert_eq!(auth.get_session().await.state, AuthLifecycleState::LoggedOut);
+        assert!(
+            t0.elapsed() < Duration::from_millis(350),
+            "cancel must abort promptly"
+        );
+        assert!(
+            keychain.load().unwrap().is_none(),
+            "cancelled poll must not save creds"
+        );
+        assert_eq!(
+            auth.get_session().await.state,
+            AuthLifecycleState::LoggedOut
+        );
 
         // 3. Expired QR -> Retry fresh QR -> Scanned -> Success commits session & keychain.
         srv_state.poll_delay_ms.store(0, Ordering::SeqCst);
@@ -890,7 +884,11 @@ mod tests {
         let qr = auth_restarted.generate_qr().await.unwrap();
         let login_res = auth_restarted.poll_qr(&qr.qrcode_key).await.unwrap();
         assert!(matches!(login_res, QrPollStatus::Success { .. }));
-        assert!(db.list_fav_folders_for_account(101).await.unwrap().is_empty());
+        assert!(db
+            .list_fav_folders_for_account(101)
+            .await
+            .unwrap()
+            .is_empty());
 
         // 7. Logout clears keychain, accounts & remote folders; restart remains `LoggedOut`.
         auth_restarted.logout().await.unwrap();

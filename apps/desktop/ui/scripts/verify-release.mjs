@@ -1,0 +1,33 @@
+import Ajv from "ajv";
+import {readFileSync,readdirSync} from "node:fs";
+import {strict as assert} from "node:assert";
+const file=p=>readFileSync(new URL("../../../../"+p,import.meta.url),"utf8");
+const json=p=>JSON.parse(file(p));
+const v=json("apps/desktop/ui/package.json").version;
+const npmLock=json("apps/desktop/ui/package-lock.json");
+assert.match(v,/^\d+\.\d+\.\d+$/);
+for(const other of [npmLock.version,npmLock.packages[""].version,json("apps/desktop/src-tauri/tauri.conf.json").version,file("Cargo.toml").match(/^version = "([^"]+)"/m)?.[1]])assert.equal(other,v);
+const crates=[...file("Cargo.lock").matchAll(/^name = "sonora-[^"]+"\r?\nversion = "([^"]+)"/gm)];
+assert.equal(crates.length,6);
+for(const [,other] of crates)assert.equal(other,v);
+const tag=process.argv[2]??(process.env.GITHUB_REF_TYPE==="tag"?process.env.GITHUB_REF_NAME:null);
+if(tag)assert.equal(tag,"v"+v);
+assert.ok(file("docs/development/releases/v"+v+".md").includes("Sonora v"+v));
+const check=new Ajv().compile(json("themes/theme.schema.json"));
+const registry=json("themes/registry.json");
+assert.equal(registry.schema_version,1);
+const ids=new Set();
+const files=readdirSync(new URL("../../../../themes/packs/",import.meta.url));
+assert.equal(files.length,registry.themes.length);
+for(const {download_url,...entry} of registry.themes){
+  assert.match(entry.id,/^[a-z0-9-]+$/);
+  assert.ok(!ids.has(entry.id));
+  ids.add(entry.id);
+  const path="themes/packs/"+entry.id+".sonora-theme.json";
+  assert.equal(download_url,"https://raw.githubusercontent.com/PushTracer/Sonora/main/"+path);
+  assert.ok(Buffer.byteLength(file(path))<=524288);
+  const pack=json(path);
+  assert.ok(check(pack),path+JSON.stringify(check.errors));
+  for(const field of ["id","name","author","version","description","appearance","preview_colors","tags"])assert.deepEqual(entry[field],pack[field],path+" "+field);
+}
+console.log("Version",v,"and",ids.size,"theme packs verified");

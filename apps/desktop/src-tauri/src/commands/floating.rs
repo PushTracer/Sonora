@@ -20,6 +20,20 @@ pub async fn configure_hotkeys(app: AppHandle, keys: [String; 4]) -> Result<(), 
         .map_err(SonoraError::InvalidInput)
 }
 
+fn visible(x: i32, y: i32, left: i32, top: i32, width: u32, height: u32) -> bool {
+    let dx = i64::from(x) - i64::from(left);
+    let dy = i64::from(y) - i64::from(top);
+    dx >= 0 && dy >= 0 && dx < i64::from(width) - 40 && dy < i64::from(height) - 40
+}
+#[cfg(test)]
+#[test]
+fn d03_negative_origin_and_disconnected_monitor() {
+    assert!(visible(-1800, 125, -1920, -100, 1920, 1080));
+    assert!(!visible(-1800, 125, 0, 0, 3840, 2160));
+    assert!(!visible(3830, 0, 0, 0, 3840, 2160));
+    assert!(visible(4000, -900, 3840, -1024, 1600, 1024));
+}
+
 #[tauri::command]
 pub async fn configure_floating(
     app: AppHandle,
@@ -78,10 +92,7 @@ pub async fn configure_floating(
     if !monitors.iter().any(|m| {
         let p = m.position();
         let size = m.size();
-        pos.x >= p.x
-            && pos.x < p.x + size.width as i32 - 40
-            && pos.y >= p.y
-            && pos.y < p.y + size.height as i32 - 40
+        visible(pos.x, pos.y, p.x, p.y, size.width, size.height)
     }) {
         win.center().map_err(err)?;
     }

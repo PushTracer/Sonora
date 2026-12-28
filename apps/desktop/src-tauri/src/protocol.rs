@@ -15,7 +15,10 @@ pub async fn handle_sonora_img_async(
         Err(_) => return not_found(),
     };
 
-    let segments: Vec<&str> = parsed.path_segments().map(|s| s.collect()).unwrap_or_default();
+    let segments: Vec<&str> = parsed
+        .path_segments()
+        .map(|s| s.collect())
+        .unwrap_or_default();
     if segments.len() < 2 || segments[0] != "cover" {
         return not_found();
     }

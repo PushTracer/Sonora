@@ -221,21 +221,55 @@ pub struct FftFrame {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Low-frequency IPC DTO with an existing public constructor contract"
+)]
 pub enum SyncEvent {
-    FoldersSynced { count: usize },
-    FolderTracksSynced { media_id: i64, count: usize },
-    AccountUpdated { is_logged_in: bool, is_vip: bool },
-    AccountSessionChanged { session: crate::AuthSessionSnapshot },
+    FoldersSynced {
+        count: usize,
+    },
+    FolderTracksSynced {
+        media_id: i64,
+        count: usize,
+    },
+    AccountUpdated {
+        is_logged_in: bool,
+        is_vip: bool,
+    },
+    AccountSessionChanged {
+        session: crate::AuthSessionSnapshot,
+    },
     FavoriteStateChanged,
-    QualityFallback { track_key: String, codec_label: String },
-    PlaybackChanged { snapshot: PlaybackSnapshot },
-    QueueChanged { queue: QueueSnapshot },
-    DeviceStatusChanged { status: AudioDeviceStatus },
-    PaletteChanged {bvid:String, cid:i64, palette:Option<crate::ColorPalette>},
-    ThemeChanged { theme: crate::ThemeManifest },
-    UpdateChanged { status: crate::UpdateStatusSnapshot },
+    QualityFallback {
+        track_key: String,
+        codec_label: String,
+    },
+    PlaybackChanged {
+        snapshot: PlaybackSnapshot,
+    },
+    QueueChanged {
+        queue: QueueSnapshot,
+    },
+    DeviceStatusChanged {
+        status: AudioDeviceStatus,
+    },
+    PaletteChanged {
+        bvid: String,
+        cid: i64,
+        palette: Option<crate::ColorPalette>,
+    },
+    ThemeChanged {
+        theme: crate::ThemeManifest,
+    },
+    UpdateChanged {
+        status: crate::UpdateStatusSnapshot,
+    },
     CookieRefreshNeeded,
-    Notice { level: String, message: String },
+    Notice {
+        level: String,
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -267,7 +301,7 @@ fn default_loudness_target_lufs() -> f32 {
 }
 
 fn default_lyric_sources() -> Vec<String> {
-    ["bili_cc","lrclib","netease"].map(String::from).to_vec()
+    ["bili_cc", "lrclib", "netease"].map(String::from).to_vec()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -297,7 +331,7 @@ pub struct AppSettings {
     #[serde(default = "default_lyric_sources")]
     pub lyric_sources: Vec<String>,
     #[serde(default)]
-    pub lyric_locks: std::collections::BTreeMap<String,String>,
+    pub lyric_locks: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for AppSettings {

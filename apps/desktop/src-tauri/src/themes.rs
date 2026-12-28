@@ -636,7 +636,16 @@ pub fn scan_local_theme_files(dir: &Path) -> Vec<ThemeManifest> {
 }
 
 fn fallback_official_catalog() -> Vec<RemoteThemeCatalogItem> {
-    let packs: &[(&str, &str, &str, ThemeAppearance, [&str; 3], &[&str], &str)] = &[
+    type Pack<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        ThemeAppearance,
+        [&'a str; 3],
+        &'a [&'a str],
+        &'a str,
+    );
+    let packs: &[Pack<'_>] = &[
         (
             "cyber-neon",
             "赛博霓虹",

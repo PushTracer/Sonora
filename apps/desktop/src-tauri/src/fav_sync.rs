@@ -5,9 +5,8 @@ use sonora_bili::{is_video_invalid_error, BiliClient};
 use sonora_shared::{
     normalize_clip_segments, normalize_clip_segments_clamped, FavFolder, FavSyncApplyOptions,
     FavSyncApplyResult, FavSyncCheckpoint, FavSyncCheckpointStatus, FavSyncPreview,
-    FavoriteStateSnapshot, FolderKind, HeartToggleResult, InvalidScanReport,
-    InvalidTrackEntry, SonoraError, SyncEvent, TrackReplacementPreview,
-    TrackReplacementResult,
+    FavoriteStateSnapshot, FolderKind, HeartToggleResult, InvalidScanReport, InvalidTrackEntry,
+    SonoraError, SyncEvent, TrackReplacementPreview, TrackReplacementResult,
 };
 use sonora_store::{cover_hash, Database};
 use tokio::sync::{broadcast, watch};
@@ -314,7 +313,9 @@ impl FavSyncService {
             vec![folder.media_id]
         };
 
-        self.bili.deal_resource(resolved_aid, &add_ids, &del_ids).await?;
+        self.bili
+            .deal_resource(resolved_aid, &add_ids, &del_ids)
+            .await?;
 
         if self.auth.current_epoch() != epoch {
             return Err(SonoraError::Cancelled);
@@ -500,7 +501,9 @@ impl FavSyncService {
             std::collections::HashMap::new();
 
         for (bvid, cid, mut track, playlist_ids, item_ids) in entries {
-            if bvid.starts_with("seg_") || bvid.starts_with("local_") { continue; }
+            if bvid.starts_with("seg_") || bvid.starts_with("local_") {
+                continue;
+            }
             if let Some(ref rx) = cancel_rx {
                 if *rx.borrow() {
                     return Err(SonoraError::Cancelled);
@@ -516,14 +519,11 @@ impl FavSyncService {
 
             if check_remote {
                 if let Some(cached) = remote_status_cache.get(&bvid) {
-                    match cached {
-                        Ok(inv) => {
-                            is_invalid = *inv;
-                            if is_invalid && reason.is_empty() {
-                                reason = "B 站稿件已下架或不可访问".into();
-                            }
+                    if let Ok(inv) = cached {
+                        is_invalid = *inv;
+                        if is_invalid && reason.is_empty() {
+                            reason = "B 站稿件已下架或不可访问".into();
                         }
-                        Err(()) => {}
                     }
                 } else {
                     checked_bvids.insert(bvid.clone());
@@ -715,11 +715,9 @@ impl FavSyncService {
         let target_cid = if let Some(cid) = explicit_new_cid.filter(|&c| c > 0) {
             cid
         } else if resolved.page_out_of_range {
-            return Err(SonoraError::InvalidInput(
-                resolved
-                    .warning
-                    .unwrap_or_else(|| "指定分 P 超出范围，请先选择有效的替代分 P".into()),
-            ));
+            return Err(SonoraError::InvalidInput(resolved.warning.unwrap_or_else(
+                || "指定分 P 超出范围，请先选择有效的替代分 P".into(),
+            )));
         } else if let Some(ref part) = resolved.selected_part {
             part.cid
         } else {
@@ -801,9 +799,15 @@ mod tests {
                     } else if path.starts_with("/x/v3/fav/resource/deal") {
                         st.deal_log.lock().unwrap().push(req_body);
                         if st.fail_deal.load(Ordering::SeqCst) {
-                            ("500 Internal Server Error", r#"{"code":-500,"message":"fail"}"#.to_string())
+                            (
+                                "500 Internal Server Error",
+                                r#"{"code":-500,"message":"fail"}"#.to_string(),
+                            )
                         } else {
-                            ("200 OK", r#"{"code":0,"message":"0","data":{"prompt":false}}"#.to_string())
+                            (
+                                "200 OK",
+                                r#"{"code":0,"message":"0","data":{"prompt":false}}"#.to_string(),
+                            )
                         }
                     } else if path.starts_with("/x/v3/fav/resource/list") {
                         let pn: u32 = path
@@ -823,7 +827,10 @@ mod tests {
                             )
                         } else if pn == 2 {
                             if st.fail_page2_once.swap(false, Ordering::SeqCst) {
-                                ("502 Bad Gateway", r#"{"code":-502,"message":"temp fail"}"#.to_string())
+                                (
+                                    "502 Bad Gateway",
+                                    r#"{"code":-502,"message":"temp fail"}"#.to_string(),
+                                )
                             } else {
                                 (
                                     "200 OK",
@@ -885,9 +892,7 @@ mod tests {
         (format!("http://{addr}"), handle)
     }
 
-    async fn setup_verified_service(
-        base: &str,
-    ) -> (Database, AuthManager, FavSyncService) {
+    async fn setup_verified_service(base: &str) -> (Database, AuthManager, FavSyncService) {
         let db = Database::open_in_memory().await.unwrap();
         db.ensure_default_library(100).await.unwrap();
         db.upsert_account(&AccountInfo {
@@ -912,14 +917,9 @@ mod tests {
             .unwrap();
         let (sync_tx, _) = broadcast::channel(32);
         let bili = BiliClient::new_with_base_urls(base, base).unwrap();
-        let auth = AuthManager::new_and_hydrate(
-            db.clone(),
-            bili.clone(),
-            keychain,
-            None,
-            sync_tx.clone(),
-        )
-        .await;
+        let auth =
+            AuthManager::new_and_hydrate(db.clone(), bili.clone(), keychain, None, sync_tx.clone())
+                .await;
         let _ = auth.verify_session().await;
         let svc = FavSyncService::new(db.clone(), bili, auth.clone(), sync_tx);
         (db, auth, svc)
@@ -954,7 +954,10 @@ mod tests {
         .unwrap();
 
         // 1. Default mode (`sync_remote_on_heart = false`): local favorite only, ZERO remote writes!
-        let r1 = svc.toggle_heart("BV1HEART0001", 0, 7777, None).await.unwrap();
+        let r1 = svc
+            .toggle_heart("BV1HEART0001", 0, 7777, None)
+            .await
+            .unwrap();
         assert!(r1.local_favorited);
         assert!(!r1.remote_attempted);
         assert!(srv.deal_log.lock().unwrap().is_empty());
@@ -962,7 +965,10 @@ mod tests {
         // 2. Enable remote sync -> picks TRUE default folder `9000` (attr=0), NOT `9001` (attr=2)!
         svc.set_sync_remote_on_heart(true).await.unwrap();
         // Toggle off -> removes locally & sends del_media_ids=9000.
-        let r2 = svc.toggle_heart("BV1HEART0001", 0, 7777, None).await.unwrap();
+        let r2 = svc
+            .toggle_heart("BV1HEART0001", 0, 7777, None)
+            .await
+            .unwrap();
         assert!(!r2.local_favorited);
         assert!(r2.remote_attempted);
         assert_eq!(r2.remote_favorited, Some(false));
@@ -974,7 +980,10 @@ mod tests {
         }
 
         // Toggle on -> adds locally & sends add_media_ids=9000, cached in favorite state snapshot.
-        let r3 = svc.toggle_heart("BV1HEART0001", 0, 7777, None).await.unwrap();
+        let r3 = svc
+            .toggle_heart("BV1HEART0001", 0, 7777, None)
+            .await
+            .unwrap();
         assert!(r3.local_favorited);
         assert_eq!(r3.remote_favorited, Some(true));
         let snap = svc.get_favorite_state().await.unwrap();
@@ -984,7 +993,10 @@ mod tests {
 
         // 3. When remote write fails, local state updates honestly and remote_error is surfaced!
         srv.fail_deal.store(true, Ordering::SeqCst);
-        let r4 = svc.toggle_heart("BV1HEART0001", 0, 7777, None).await.unwrap();
+        let r4 = svc
+            .toggle_heart("BV1HEART0001", 0, 7777, None)
+            .await
+            .unwrap();
         assert!(!r4.local_favorited);
         assert!(r4.remote_attempted);
         assert!(r4.remote_favorited.is_none());
@@ -1084,7 +1096,14 @@ mod tests {
 
         // 1. First sync fails on page 2 -> saves checkpoint at page 1, MUST NOT propose deletions.
         let p1 = svc
-            .sync_folder_incremental(9000, FolderKind::Created, "默认收藏夹", Some(pl.id.clone()), true, None)
+            .sync_folder_incremental(
+                9000,
+                FolderKind::Created,
+                "默认收藏夹",
+                Some(pl.id.clone()),
+                true,
+                None,
+            )
             .await
             .unwrap();
         assert!(!p1.complete);
@@ -1094,7 +1113,14 @@ mod tests {
 
         // 2. Resume (`reset = false`) starts at page 2 (does NOT re-fetch page 1!) and completes cleanly.
         let p2 = svc
-            .sync_folder_incremental(9000, FolderKind::Created, "默认收藏夹", Some(pl.id.clone()), false, None)
+            .sync_folder_incremental(
+                9000,
+                FolderKind::Created,
+                "默认收藏夹",
+                Some(pl.id.clone()),
+                false,
+                None,
+            )
             .await
             .unwrap();
         assert!(p2.complete);
@@ -1153,7 +1179,13 @@ mod tests {
         assert!(scan.invalid_items[0].has_clips);
         assert!(scan.invalid_items[0].has_lyrics);
         assert_eq!(scan.check_failed_bvids, vec!["BV1FLAKY0002".to_string()]);
-        assert!(!db.get_track_by_bvid("BV1FLAKY0002").await.unwrap().unwrap().is_invalid);
+        assert!(
+            !db.get_track_by_bvid("BV1FLAKY0002")
+                .await
+                .unwrap()
+                .unwrap()
+                .is_invalid
+        );
 
         // 4. Preview & apply replacement -> clamps 190s clip to 150s and preserves lyrics + offset!
         let rep_prev = svc
@@ -1175,12 +1207,20 @@ mod tests {
         assert!(rep_res.clip_clamped);
         assert_eq!(rep_res.migrated_lyrics_drafts, 1);
 
-        let replaced_item = db.get_local_playlist_item_by_id("pli_2").await.unwrap().unwrap();
+        let replaced_item = db
+            .get_local_playlist_item_by_id("pli_2")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(replaced_item.bvid, "BV1LIVE00003");
         assert_eq!(replaced_item.cid, 333);
         assert_eq!(replaced_item.custom_title.as_deref(), Some("珍贵剪辑曲目"));
 
-        let new_clip = db.get_track_clip_exact("BV1LIVE00003", 333).await.unwrap().unwrap();
+        let new_clip = db
+            .get_track_clip_exact("BV1LIVE00003", 333)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(new_clip.segments[0].end_ms, 150_000);
         let new_lyr = db.get_lyrics("BV1LIVE00003:333").await.unwrap().unwrap();
         assert_eq!(new_lyr.content, "[00:05.00]旧视频手写歌词");

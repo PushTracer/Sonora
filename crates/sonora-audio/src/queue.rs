@@ -360,7 +360,9 @@ impl PlaybackQueue {
                 .unwrap_or_default()
                 .as_nanos() as u64;
             for i in (1..len).rev() {
-                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
                 let j = ((seed >> 33) as usize) % (i + 1);
                 self.order.swap(i, j);
             }
@@ -450,7 +452,13 @@ mod tests {
         // 4. Shuffle mode: restore a deterministic shuffle order, test manual jump + insert_next + reorder + remove.
         let saved_items = vec![mk_track(10), mk_track(20), mk_track(30), mk_track(40)];
         let saved_order = vec![2, 0, 3, 1];
-        q.restore(saved_items, saved_order.clone(), Some(0), Some(2), PlayMode::Shuffle);
+        q.restore(
+            saved_items,
+            saved_order.clone(),
+            Some(0),
+            Some(2),
+            PlayMode::Shuffle,
+        );
         assert_eq!(q.mode(), PlayMode::Shuffle);
         assert_eq!(q.order(), saved_order.as_slice());
         assert_eq!(q.current().unwrap().aid, 30);
@@ -473,7 +481,11 @@ mod tests {
         assert_eq!(q.peek_next().unwrap().aid, 77);
 
         // Removing a non-current item does not interrupt current.
-        let non_cur_idx = if q.current_item_index() == Some(0) { 1 } else { 0 };
+        let non_cur_idx = if q.current_item_index() == Some(0) {
+            1
+        } else {
+            0
+        };
         let non_cur = q.remove_item(non_cur_idx);
         assert!(non_cur.removed);
         assert!(!non_cur.removed_was_current);

@@ -22,7 +22,7 @@ pub fn apply_window_vibrancy<W: HasWindowHandle>(window: &W) -> Result<VibrancyK
         window_vibrancy::apply_acrylic(window, Some((18, 18, 24, 170)))
             .map_err(|e| SonoraError::Internal(format!("failed to apply acrylic: {e}")))?;
         info!("applied Windows Acrylic vibrancy");
-        return Ok(VibrancyKind::Acrylic);
+        Ok(VibrancyKind::Acrylic)
     }
 
     #[cfg(target_os = "macos")]

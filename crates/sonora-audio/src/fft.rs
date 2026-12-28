@@ -60,7 +60,7 @@ impl SpectrumAnalyzer {
 
     /// Feeds interleaved stereo `f32` samples and returns updated 32 smoothed bands in `[0.0, 1.0]`.
     pub fn push_stereo(&mut self, interleaved: &[f32]) -> [f32; FFT_BAND_COUNT] {
-        for frame in interleaved.chunks_exact(2) {
+        for frame in interleaved.as_chunks::<2>().0 {
             let mono = 0.5 * (frame[0] + frame[1]);
             self.ring[self.ring_pos] = mono;
             self.ring_pos = (self.ring_pos + 1) % FFT_SIZE;
@@ -73,7 +73,11 @@ impl SpectrumAnalyzer {
 
         if self
             .fft
-            .process_with_scratch(&mut self.input_buf, &mut self.output_buf, &mut self.scratch_buf)
+            .process_with_scratch(
+                &mut self.input_buf,
+                &mut self.output_buf,
+                &mut self.scratch_buf,
+            )
             .is_err()
         {
             return self.smoothed;
@@ -94,8 +98,7 @@ impl SpectrumAnalyzer {
             let hi = b1.clamp(lo, max_bin);
 
             let mut peak = 0.0_f32;
-            for bin in lo..=hi {
-                let c = self.output_buf[bin];
+            for c in &self.output_buf[lo..=hi] {
                 let mag = (c.re * c.re + c.im * c.im).sqrt() / (FFT_SIZE as f32 * 0.25);
                 if mag > peak {
                     peak = mag;
@@ -139,6 +142,9 @@ mod tests {
             .max_by(|a, b| a.1.total_cmp(b.1))
             .unwrap();
         assert!(peak_val > 0.5, "expected clear peak, got {peak_val}");
-        assert!((14..=22).contains(&peak_idx), "1kHz peak landed on unexpected band {peak_idx}");
+        assert!(
+            (14..=22).contains(&peak_idx),
+            "1kHz peak landed on unexpected band {peak_idx}"
+        );
     }
 }

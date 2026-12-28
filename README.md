@@ -142,15 +142,20 @@ flowchart LR
 ```powershell
 # 1. 安装前端依赖并构建
 cd apps/desktop/ui
-npm install
-npm run build
+npm.cmd ci
+npm.cmd run build
+npm.cmd run lint
+npm.cmd test
+node scripts/verify-release.mjs
 
 # 2. 运行 Rust Workspace 单元测试
 cd ../../..
-cargo test --workspace
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 
 # 3. 编译 Release 桌面端可执行文件
-cargo build --release -p sonora-desktop
+cargo build --release --locked -p sonora-desktop
 ```
 
 > **中国大陆网络提示**：可自行在本地创建 `.cargo/config.toml` 配置 USTC crates.io 镜像，前端安装可附带 `--registry=https://registry.npmmirror.com`。
@@ -183,9 +188,9 @@ cargo build --release -p sonora-desktop
 - [x] 精选自建曲库与分页收藏夹/合集导入
 - [x] B 站 CC 字幕 + LRCLIB / 网易云歌词 + 手动编辑
 - [x] 液态玻璃主题工坊与社区主题插件市场
-- [ ] macOS / Linux Release CI 预编译产物
-- [ ] 更多社区主题预设与桌面迷你歌词浮窗
-- [ ] 可选插件化歌词源扩展协议
+- [x] 分轨专辑、剪辑分享、替换撤销、本地音频与年度统计
+- [x] 迷你播放器、桌面歌词、主题定时切换与可选歌词来源
+- [ ] 跨平台实机验收与签名安装。见[发布检查](docs/development/DISTRIBUTION.md)
 
 ---
 

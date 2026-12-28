@@ -1,17 +1,16 @@
 use url::Url;
 
 pub const MIXIN_KEY_ENC_TAB: [usize; 64] = [
-    46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
-    27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
-    37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
-    22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
+    46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29,
+    28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25,
+    54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
 ];
 
 /// Extract the WBI key filename (without `.png` extension) from `img_url` / `sub_url`.
 pub fn extract_key_from_url(raw_url: &str) -> Option<String> {
     let parsed = Url::parse(raw_url).ok();
     let filename = match parsed {
-        Some(ref u) => u.path_segments()?.last()?,
+        Some(ref u) => u.path_segments()?.next_back()?,
         None => raw_url.rsplit('/').next()?,
     };
     let stem = filename
@@ -102,11 +101,15 @@ mod tests {
     #[test]
     fn extract_key_strips_path_and_extension() {
         assert_eq!(
-            extract_key_from_url("https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png"),
+            extract_key_from_url(
+                "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png"
+            ),
             Some("7cd084941338484aae1ad9425b84077c".into())
         );
         assert_eq!(
-            extract_key_from_url("https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"),
+            extract_key_from_url(
+                "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"
+            ),
             Some("4932caff0ff746eab6f01bf08b70ac45".into())
         );
     }
@@ -149,7 +152,12 @@ mod tests {
             sub_key,
             1702204169,
         );
-        let rid1 = with_punct.iter().find(|(k, _)| k == "w_rid").unwrap().1.clone();
+        let rid1 = with_punct
+            .iter()
+            .find(|(k, _)| k == "w_rid")
+            .unwrap()
+            .1
+            .clone();
         let rid2 = clean.iter().find(|(k, _)| k == "w_rid").unwrap().1.clone();
         assert_eq!(rid1, rid2);
     }

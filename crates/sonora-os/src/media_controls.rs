@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use raw_window_handle::HasWindowHandle;
 use sonora_shared::{PlaybackSnapshot, PlaybackState, SonoraError};
-use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig};
+use souvlaki::{
+    MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
+};
 use tracing::{info, warn};
 
 #[derive(Debug, Clone)]
@@ -24,7 +26,9 @@ pub struct MediaControlsBridge {
 unsafe impl Send for MediaControlsBridge {}
 
 impl MediaControlsBridge {
-    pub fn is_active(&self) -> bool { self.controls.is_some() }
+    pub fn is_active(&self) -> bool {
+        self.controls.is_some()
+    }
 
     pub fn disabled() -> Self {
         Self { controls: None }

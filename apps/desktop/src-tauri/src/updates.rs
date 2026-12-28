@@ -102,9 +102,15 @@ impl SemVer {
         };
 
         let mut parts = core.split('.');
-        let major_s = parts.next().ok_or_else(|| format!("missing major: {raw}"))?;
-        let minor_s = parts.next().ok_or_else(|| format!("missing minor: {raw}"))?;
-        let patch_s = parts.next().ok_or_else(|| format!("missing patch: {raw}"))?;
+        let major_s = parts
+            .next()
+            .ok_or_else(|| format!("missing major: {raw}"))?;
+        let minor_s = parts
+            .next()
+            .ok_or_else(|| format!("missing minor: {raw}"))?;
+        let patch_s = parts
+            .next()
+            .ok_or_else(|| format!("missing patch: {raw}"))?;
         if parts.next().is_some() {
             return Err(format!("too many numeric segments: {raw}"));
         }
@@ -153,12 +159,14 @@ impl Ord for SemVer {
     fn cmp(&self, other: &Self) -> Ordering {
         (self.major, self.minor, self.patch)
             .cmp(&(other.major, other.minor, other.patch))
-            .then_with(|| match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
-                (true, true) => Ordering::Equal,
-                (true, false) => Ordering::Greater,
-                (false, true) => Ordering::Less,
-                (false, false) => self.prerelease.cmp(&other.prerelease),
-            })
+            .then_with(
+                || match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
+                    (true, true) => Ordering::Equal,
+                    (true, false) => Ordering::Greater,
+                    (false, true) => Ordering::Less,
+                    (false, false) => self.prerelease.cmp(&other.prerelease),
+                },
+            )
     }
 }
 
@@ -234,10 +242,7 @@ pub fn evaluate_release(current_version: &str, payload: &GithubReleasePayload) -
     }
 
     if remote > current {
-        let notes = payload
-            .body
-            .as_deref()
-            .and_then(sanitize_release_notes);
+        let notes = payload.body.as_deref().and_then(sanitize_release_notes);
         EvaluatedRelease::Available {
             latest_version: remote.canonical(),
             notes,
@@ -456,7 +461,9 @@ impl GithubReleaseFetcher {
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(format!("Sonora/{current_version}"))
             .build()
-            .map_err(|e| SonoraError::Internal(format!("failed to build update http client: {e}")))?;
+            .map_err(|e| {
+                SonoraError::Internal(format!("failed to build update http client: {e}"))
+            })?;
         Ok(Self {
             client,
             endpoint,
@@ -566,9 +573,8 @@ impl ReleaseFetcher for GithubReleaseFetcher {
                 body.extend_from_slice(&chunk);
             }
 
-            serde_json::from_slice::<GithubReleasePayload>(&body).map_err(|_| {
-                FetchError::InvalidPayload("更新接口返回的数据格式无效".into())
-            })
+            serde_json::from_slice::<GithubReleasePayload>(&body)
+                .map_err(|_| FetchError::InvalidPayload("更新接口返回的数据格式无效".into()))
         })
     }
 }
@@ -655,9 +661,7 @@ fn normalize_clock_rollback_locked(
             let target = now.saturating_add(interval);
             let max_allowed = now.saturating_add(max_backoff);
             let next_backoff = match guard.prefs.backoff_until {
-                Some(existing) if existing > now && existing <= max_allowed => {
-                    existing.max(target)
-                }
+                Some(existing) if existing > now && existing <= max_allowed => existing.max(target),
                 _ => target,
             };
             guard.prefs.backoff_until = Some(next_backoff);
@@ -751,15 +755,11 @@ impl UpdateService {
                     None,
                     None,
                 ),
-                Ok(UpdatePrefsLoad::Present(p)) => (
-                    p,
-                    false,
-                    UpdateCheckStatus::Idle,
-                    None,
-                    None,
-                ),
+                Ok(UpdatePrefsLoad::Present(p)) => (p, false, UpdateCheckStatus::Idle, None, None),
                 Ok(UpdatePrefsLoad::Corrupted(reason)) => {
-                    warn!("update_preferences corrupted ({reason}); conservatively pausing auto checks");
+                    warn!(
+                    "update_preferences corrupted ({reason}); conservatively pausing auto checks"
+                );
                     (
                         UpdatePreferences {
                             enabled: false,
@@ -772,7 +772,9 @@ impl UpdateService {
                     )
                 }
                 Err(e) => {
-                    warn!("failed to load update_preferences ({e}); conservatively pausing auto checks");
+                    warn!(
+                    "failed to load update_preferences ({e}); conservatively pausing auto checks"
+                );
                     (
                         UpdatePreferences {
                             enabled: false,
@@ -988,12 +990,8 @@ impl UpdateService {
             return None;
         }
         let interval = self.inner.check_interval_secs;
-        if normalize_clock_rollback_locked(
-            &mut guard,
-            now,
-            interval,
-            self.inner.error_backoff_secs,
-        ) {
+        if normalize_clock_rollback_locked(&mut guard, now, interval, self.inner.error_backoff_secs)
+        {
             guard.prefs_dirty = true;
         }
         let mut wait_secs: i64 = 0;
@@ -1137,17 +1135,15 @@ impl UpdateService {
         };
 
         match action {
-            Action::Skip(snap) => return snap,
-            Action::Join(mut done_rx) => {
-                loop {
-                    if let Some(snap) = done_rx.borrow().clone() {
-                        return snap;
-                    }
-                    if done_rx.changed().await.is_err() {
-                        return self.get_status();
-                    }
+            Action::Skip(snap) => snap,
+            Action::Join(mut done_rx) => loop {
+                if let Some(snap) = done_rx.borrow().clone() {
+                    return snap;
                 }
-            }
+                if done_rx.changed().await.is_err() {
+                    return self.get_status();
+                }
+            },
             Action::Launch {
                 flight_id,
                 epoch,
@@ -1174,10 +1170,8 @@ impl UpdateService {
                 let now = self.inner.clock.now_secs();
                 let (final_snap, prefs_to_save) = {
                     let mut guard = self.inner.state.lock().expect("update state lock poisoned");
-                    let is_current_flight = guard
-                        .in_flight
-                        .as_ref()
-                        .is_some_and(|f| f.id == flight_id);
+                    let is_current_flight =
+                        guard.in_flight.as_ref().is_some_and(|f| f.id == flight_id);
                     let had_manual = if is_current_flight {
                         guard.in_flight.take().is_some_and(|f| f.has_manual)
                     } else {
@@ -1212,62 +1206,65 @@ impl UpdateService {
                         guard.snapshot.last_attempt_at = Some(now);
 
                         match res {
-                            Ok(payload) => match evaluate_release(&self.inner.current_version, &payload) {
-                                EvaluatedRelease::Available {
-                                    latest_version,
-                                    notes,
-                                } => {
-                                    guard.prefs.last_success_at = Some(now);
-                                    guard.prefs.backoff_until = None;
-                                    let snoozed = is_prompt_snoozed(
-                                        guard.prefs.last_notified_version.as_deref(),
-                                        &latest_version,
-                                        now,
-                                        self.inner.check_interval_secs,
-                                    );
-                                    if !snoozed {
-                                        guard.prefs.last_notified_version = None;
+                            Ok(payload) => {
+                                match evaluate_release(&self.inner.current_version, &payload) {
+                                    EvaluatedRelease::Available {
+                                        latest_version,
+                                        notes,
+                                    } => {
+                                        guard.prefs.last_success_at = Some(now);
+                                        guard.prefs.backoff_until = None;
+                                        let snoozed = is_prompt_snoozed(
+                                            guard.prefs.last_notified_version.as_deref(),
+                                            &latest_version,
+                                            now,
+                                            self.inner.check_interval_secs,
+                                        );
+                                        if !snoozed {
+                                            guard.prefs.last_notified_version = None;
+                                        }
+                                        guard.snapshot.status = UpdateCheckStatus::Available;
+                                        guard.snapshot.latest_version = Some(latest_version);
+                                        guard.snapshot.notes = notes;
+                                        guard.snapshot.last_success_at = Some(now);
+                                        guard.snapshot.error_kind = None;
+                                        guard.snapshot.error_message = None;
+                                        // Prompt proactively when auto-check is enabled and not snoozed.
+                                        guard.snapshot.should_prompt =
+                                            guard.prefs.enabled && !snoozed;
+                                        info!(
+                                            "Sonora update available: {} -> {:?}",
+                                            self.inner.current_version,
+                                            guard.snapshot.latest_version
+                                        );
                                     }
-                                    guard.snapshot.status = UpdateCheckStatus::Available;
-                                    guard.snapshot.latest_version = Some(latest_version);
-                                    guard.snapshot.notes = notes;
-                                    guard.snapshot.last_success_at = Some(now);
-                                    guard.snapshot.error_kind = None;
-                                    guard.snapshot.error_message = None;
-                                    // Prompt proactively when auto-check is enabled and not snoozed.
-                                    guard.snapshot.should_prompt =
-                                        guard.prefs.enabled && !snoozed;
-                                    info!(
-                                        "Sonora update available: {} -> {:?}",
-                                        self.inner.current_version, guard.snapshot.latest_version
-                                    );
+                                    EvaluatedRelease::Current { latest_version } => {
+                                        guard.prefs.last_success_at = Some(now);
+                                        guard.prefs.backoff_until = None;
+                                        guard.prefs.last_notified_version = None;
+                                        guard.snapshot.status = UpdateCheckStatus::Current;
+                                        guard.snapshot.latest_version = Some(latest_version);
+                                        guard.snapshot.notes = None;
+                                        guard.snapshot.last_success_at = Some(now);
+                                        guard.snapshot.error_kind = None;
+                                        guard.snapshot.error_message = None;
+                                        guard.snapshot.should_prompt = false;
+                                    }
+                                    EvaluatedRelease::Unavailable {
+                                        error_kind,
+                                        message,
+                                    } => {
+                                        guard.prefs.backoff_until =
+                                            Some(now.saturating_add(self.inner.error_backoff_secs));
+                                        guard.snapshot.status = UpdateCheckStatus::Unavailable;
+                                        guard.snapshot.latest_version = None;
+                                        guard.snapshot.notes = None;
+                                        guard.snapshot.error_kind = Some(error_kind);
+                                        guard.snapshot.error_message = Some(message);
+                                        guard.snapshot.should_prompt = false;
+                                    }
                                 }
-                                EvaluatedRelease::Current { latest_version } => {
-                                    guard.prefs.last_success_at = Some(now);
-                                    guard.prefs.backoff_until = None;
-                                    guard.prefs.last_notified_version = None;
-                                    guard.snapshot.status = UpdateCheckStatus::Current;
-                                    guard.snapshot.latest_version = Some(latest_version);
-                                    guard.snapshot.notes = None;
-                                    guard.snapshot.last_success_at = Some(now);
-                                    guard.snapshot.error_kind = None;
-                                    guard.snapshot.error_message = None;
-                                    guard.snapshot.should_prompt = false;
-                                }
-                                EvaluatedRelease::Unavailable {
-                                    error_kind,
-                                    message,
-                                } => {
-                                    guard.prefs.backoff_until =
-                                        Some(now.saturating_add(self.inner.error_backoff_secs));
-                                    guard.snapshot.status = UpdateCheckStatus::Unavailable;
-                                    guard.snapshot.latest_version = None;
-                                    guard.snapshot.notes = None;
-                                    guard.snapshot.error_kind = Some(error_kind);
-                                    guard.snapshot.error_message = Some(message);
-                                    guard.snapshot.should_prompt = false;
-                                }
-                            },
+                            }
                             Err(err) => {
                                 let backoff = err
                                     .retry_after_secs()
@@ -1377,7 +1374,11 @@ mod tests {
             let res = self.data.lock().unwrap().clone();
             Box::pin(async move { res.map_err(SonoraError::Database) })
         }
-        fn save(&self, prefs: &UpdatePreferences, _now: i64) -> BoxFuture<'_, Result<(), SonoraError>> {
+        fn save(
+            &self,
+            prefs: &UpdatePreferences,
+            _now: i64,
+        ) -> BoxFuture<'_, Result<(), SonoraError>> {
             let prefs = prefs.clone();
             Box::pin(async move {
                 if self.fail_saves.load(AtomicOrdering::SeqCst) {
@@ -1430,7 +1431,9 @@ mod tests {
     fn semver_numeric_comparison_and_build_metadata() {
         assert!(SemVer::parse("v0.10.0").unwrap() > SemVer::parse("0.9.9").unwrap());
         assert_eq!(
-            SemVer::parse("v1.2.3+build.1").unwrap().cmp(&SemVer::parse("1.2.3+build.99").unwrap()),
+            SemVer::parse("v1.2.3+build.1")
+                .unwrap()
+                .cmp(&SemVer::parse("1.2.3+build.99").unwrap()),
             Ordering::Equal
         );
         assert!(SemVer::parse("v1.2.3-beta.1").unwrap().is_prerelease);
@@ -1453,7 +1456,10 @@ mod tests {
             },
         );
         match up {
-            EvaluatedRelease::Available { latest_version, notes } => {
+            EvaluatedRelease::Available {
+                latest_version,
+                notes,
+            } => {
                 assert_eq!(latest_version, "0.10.0");
                 let text = notes.unwrap();
                 assert!(!text.contains("<script>"));
@@ -1489,13 +1495,36 @@ mod tests {
 
         // Draft / prerelease / prerelease tag / bad tag -> Unavailable (NOT Current!)
         for payload in [
-            GithubReleasePayload { tag_name: "v0.11.0".into(), draft: true, prerelease: false, body: None },
-            GithubReleasePayload { tag_name: "v0.11.0".into(), draft: false, prerelease: true, body: None },
-            GithubReleasePayload { tag_name: "v0.11.0-rc.1".into(), draft: false, prerelease: false, body: None },
-            GithubReleasePayload { tag_name: "nightly-2026".into(), draft: false, prerelease: false, body: None },
+            GithubReleasePayload {
+                tag_name: "v0.11.0".into(),
+                draft: true,
+                prerelease: false,
+                body: None,
+            },
+            GithubReleasePayload {
+                tag_name: "v0.11.0".into(),
+                draft: false,
+                prerelease: true,
+                body: None,
+            },
+            GithubReleasePayload {
+                tag_name: "v0.11.0-rc.1".into(),
+                draft: false,
+                prerelease: false,
+                body: None,
+            },
+            GithubReleasePayload {
+                tag_name: "nightly-2026".into(),
+                draft: false,
+                prerelease: false,
+                body: None,
+            },
         ] {
             assert!(
-                matches!(evaluate_release("0.10.0", &payload), EvaluatedRelease::Unavailable { .. }),
+                matches!(
+                    evaluate_release("0.10.0", &payload),
+                    EvaluatedRelease::Unavailable { .. }
+                ),
                 "expected Unavailable for {payload:?}"
             );
         }
@@ -1727,7 +1756,9 @@ mod tests {
         assert!(!svc_corrupt.get_status().enabled);
 
         // Once writable, toggling recovers cleanly
-        corrupt_store.fail_saves.store(false, AtomicOrdering::SeqCst);
+        corrupt_store
+            .fail_saves
+            .store(false, AtomicOrdering::SeqCst);
         let recovered = svc_corrupt.set_enabled(true).await.unwrap();
         assert!(recovered.enabled);
         assert!(!recovered.preferences_corrupted);
@@ -1752,10 +1783,14 @@ mod tests {
         let rl_snap = svc_rl.check_now().await;
         assert_eq!(rl_snap.status, UpdateCheckStatus::Error);
         assert_eq!(rl_snap.error_kind, Some(UpdateErrorKind::RateLimited));
-        assert_eq!(svc_rl.compute_next_auto_wait_secs(clock.now_secs()), Some(7200));
+        assert_eq!(
+            svc_rl.compute_next_auto_wait_secs(clock.now_secs()),
+            Some(7200)
+        );
 
         // 404 -> Unavailable, NOT Current
-        let not_found_fetcher = Arc::new(MockFetcher::new(Err(FetchError::NoRelease("404".into()))));
+        let not_found_fetcher =
+            Arc::new(MockFetcher::new(Err(FetchError::NoRelease("404".into()))));
         let svc_404 = UpdateService::with_dependencies(
             "0.1.0".into(),
             Duration::from_millis(0),
@@ -1820,8 +1855,13 @@ mod tests {
                 .to_vec(),
         )
         .await;
-        let f_302 = GithubReleaseFetcher::with_endpoint("0.1.0", url_302, Duration::from_secs(3), 1024).unwrap();
-        assert!(matches!(f_302.fetch_latest().await, Err(FetchError::InvalidPayload(_))));
+        let f_302 =
+            GithubReleaseFetcher::with_endpoint("0.1.0", url_302, Duration::from_secs(3), 1024)
+                .unwrap();
+        assert!(matches!(
+            f_302.fetch_latest().await,
+            Err(FetchError::InvalidPayload(_))
+        ));
 
         // Oversized streaming body must be rejected
         let big_body = "x".repeat(2048);
@@ -1832,13 +1872,24 @@ mod tests {
         )
         .into_bytes();
         let url_big = spawn_one_shot(raw_big).await;
-        let f_big = GithubReleaseFetcher::with_endpoint("0.1.0", url_big, Duration::from_secs(3), 512).unwrap();
-        assert!(matches!(f_big.fetch_latest().await, Err(FetchError::PayloadTooLarge(_))));
+        let f_big =
+            GithubReleaseFetcher::with_endpoint("0.1.0", url_big, Duration::from_secs(3), 512)
+                .unwrap();
+        assert!(matches!(
+            f_big.fetch_latest().await,
+            Err(FetchError::PayloadTooLarge(_))
+        ));
 
         // 404 -> NoRelease
-        let url_404 = spawn_one_shot(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}".to_vec()).await;
-        let f_404 = GithubReleaseFetcher::with_endpoint("0.1.0", url_404, Duration::from_secs(3), 1024).unwrap();
-        assert!(matches!(f_404.fetch_latest().await, Err(FetchError::NoRelease(_))));
+        let url_404 =
+            spawn_one_shot(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}".to_vec()).await;
+        let f_404 =
+            GithubReleaseFetcher::with_endpoint("0.1.0", url_404, Duration::from_secs(3), 1024)
+                .unwrap();
+        assert!(matches!(
+            f_404.fetch_latest().await,
+            Err(FetchError::NoRelease(_))
+        ));
 
         // 429 with Retry-After -> RateLimited
         let url_429 = spawn_one_shot(
@@ -1846,18 +1897,30 @@ mod tests {
                 .to_vec(),
         )
         .await;
-        let f_429 = GithubReleaseFetcher::with_endpoint("0.1.0", url_429, Duration::from_secs(3), 1024).unwrap();
+        let f_429 =
+            GithubReleaseFetcher::with_endpoint("0.1.0", url_429, Duration::from_secs(3), 1024)
+                .unwrap();
         match f_429.fetch_latest().await {
-            Err(FetchError::RateLimited { retry_after_secs, .. }) => {
+            Err(FetchError::RateLimited {
+                retry_after_secs, ..
+            }) => {
                 assert_eq!(retry_after_secs, Some(4500));
             }
             other => panic!("expected RateLimited, got {other:?}"),
         }
 
         // 503 -> ServerError
-        let url_503 = spawn_one_shot(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n".to_vec()).await;
-        let f_503 = GithubReleaseFetcher::with_endpoint("0.1.0", url_503, Duration::from_secs(3), 1024).unwrap();
-        assert!(matches!(f_503.fetch_latest().await, Err(FetchError::ServerError(_))));
+        let url_503 = spawn_one_shot(
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        )
+        .await;
+        let f_503 =
+            GithubReleaseFetcher::with_endpoint("0.1.0", url_503, Duration::from_secs(3), 1024)
+                .unwrap();
+        assert!(matches!(
+            f_503.fetch_latest().await,
+            Err(FetchError::ServerError(_))
+        ));
 
         // Invalid JSON -> InvalidPayload
         let url_bad_json = spawn_one_shot(
@@ -1865,8 +1928,17 @@ mod tests {
                 .to_vec(),
         )
         .await;
-        let f_bad = GithubReleaseFetcher::with_endpoint("0.1.0", url_bad_json, Duration::from_secs(3), 1024).unwrap();
-        assert!(matches!(f_bad.fetch_latest().await, Err(FetchError::InvalidPayload(_))));
+        let f_bad = GithubReleaseFetcher::with_endpoint(
+            "0.1.0",
+            url_bad_json,
+            Duration::from_secs(3),
+            1024,
+        )
+        .unwrap();
+        assert!(matches!(
+            f_bad.fetch_latest().await,
+            Err(FetchError::InvalidPayload(_))
+        ));
 
         // Valid JSON -> Ok
         let valid = r#"{"tag_name":"v0.10.0","draft":false,"prerelease":false,"body":"Hello"}"#;
@@ -1879,7 +1951,9 @@ mod tests {
             .into_bytes(),
         )
         .await;
-        let f_ok = GithubReleaseFetcher::with_endpoint("0.9.9", url_ok, Duration::from_secs(3), 1024).unwrap();
+        let f_ok =
+            GithubReleaseFetcher::with_endpoint("0.9.9", url_ok, Duration::from_secs(3), 1024)
+                .unwrap();
         let parsed = f_ok.fetch_latest().await.unwrap();
         assert_eq!(parsed.tag_name, "v0.10.0");
     }
@@ -2005,13 +2079,15 @@ mod tests {
             let res = self.data.lock().unwrap().clone();
             Box::pin(async move { res.map_err(SonoraError::Database) })
         }
-        fn save(&self, prefs: &UpdatePreferences, _now: i64) -> BoxFuture<'_, Result<(), SonoraError>> {
+        fn save(
+            &self,
+            prefs: &UpdatePreferences,
+            _now: i64,
+        ) -> BoxFuture<'_, Result<(), SonoraError>> {
             let prefs = prefs.clone();
             let entered = self.save_entered.clone();
             let gate = self.save_gate.clone();
-            let should_pause = self
-                .pause_first_save
-                .swap(false, AtomicOrdering::SeqCst);
+            let should_pause = self.pause_first_save.swap(false, AtomicOrdering::SeqCst);
             Box::pin(async move {
                 if should_pause {
                     entered.notify_waiters();
@@ -2073,7 +2149,9 @@ mod tests {
         assert_eq!(fetcher.call_count(), 2);
 
         // Ensure the cancelled auto task also completes cleanly without panicking or clobbering state.
-        let _ = auto_handle.await.expect("cancelled auto task must not panic");
+        let _ = auto_handle
+            .await
+            .expect("cancelled auto task must not panic");
 
         let final_snap = svc.get_status();
         assert_eq!(final_snap.status, UpdateCheckStatus::Available);
@@ -2098,7 +2176,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn disable_concurrent_with_check_completion_never_overwrites_prefs_or_emits_stale_events() {
+    async fn disable_concurrent_with_check_completion_never_overwrites_prefs_or_emits_stale_events()
+    {
         // Case A: Auto check finishes fetching and pauses inside store.save() while set_enabled(false) runs.
         // Serialization via persist_lock ensures disable writes AFTER check completion and wins in DB & events.
         let (sync_tx, mut sync_rx) = broadcast::channel(32);
@@ -2130,7 +2209,8 @@ mod tests {
 
         // While the check's save is paused, invoke set_enabled(false).
         let svc_disable = svc.clone();
-        let disable_task = tokio::spawn(async move { svc_disable.set_enabled(false).await.unwrap() });
+        let disable_task =
+            tokio::spawn(async move { svc_disable.set_enabled(false).await.unwrap() });
         tokio::task::yield_now().await;
 
         // Release the first save and await both operations.
@@ -2275,7 +2355,10 @@ mod tests {
 
         // Advancing to full interval reaches 0 so the scheduler actually runs a check.
         clock.advance(DEFAULT_CHECK_INTERVAL_SECS / 2 - 60);
-        assert_eq!(svc_restarted.compute_next_auto_wait_secs(clock.now_secs()), Some(0));
+        assert_eq!(
+            svc_restarted.compute_next_auto_wait_secs(clock.now_secs()),
+            Some(0)
+        );
 
         // 2. Future backoff_until (3 years ahead) also counts down cleanly and does not stall forever.
         clock.set(1_700_000_000);
@@ -2305,7 +2388,10 @@ mod tests {
             Some((DEFAULT_CHECK_INTERVAL_SECS - 3600) as u64)
         );
         clock.advance(DEFAULT_CHECK_INTERVAL_SECS - 3600);
-        assert_eq!(svc_bo.compute_next_auto_wait_secs(clock.now_secs()), Some(0));
+        assert_eq!(
+            svc_bo.compute_next_auto_wait_secs(clock.now_secs()),
+            Some(0)
+        );
     }
 
     #[tokio::test]
@@ -2473,7 +2559,10 @@ mod tests {
             "v1.2.3+001",
             "v18446744073709551615.0.0",
         ] {
-            assert!(SemVer::parse(valid).is_ok(), "expected valid SemVer: {valid}");
+            assert!(
+                SemVer::parse(valid).is_ok(),
+                "expected valid SemVer: {valid}"
+            );
         }
 
         // Invalid boundary cases (empty dot segments, leading zeros in numeric prerelease, overflow, bad prefix)
@@ -2495,7 +2584,10 @@ mod tests {
             "1.2.3+a.",
             "18446744073709551616.0.0",
         ] {
-            assert!(SemVer::parse(invalid).is_err(), "expected invalid SemVer: {invalid}");
+            assert!(
+                SemVer::parse(invalid).is_err(),
+                "expected invalid SemVer: {invalid}"
+            );
         }
     }
 }

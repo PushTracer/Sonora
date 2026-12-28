@@ -39,7 +39,10 @@ impl ArtworkService {
     pub fn new(cache: CacheManager) -> Result<Self, SonoraError> {
         let mut headers = HeaderMap::new();
         headers.insert(USER_AGENT, HeaderValue::from_static(CHROME_UA));
-        headers.insert(REFERER, HeaderValue::from_static("https://www.bilibili.com/"));
+        headers.insert(
+            REFERER,
+            HeaderValue::from_static("https://www.bilibili.com/"),
+        );
         headers.insert(
             ACCEPT_LANGUAGE,
             HeaderValue::from_static("zh-CN,zh;q=0.9,en;q=0.8"),
@@ -49,7 +52,12 @@ impl ArtworkService {
             .default_headers(headers)
             .timeout(Duration::from_secs(15))
             .build()
-            .map_err(|e| SonoraError::Network(format!("failed to build artwork client: {}", e.without_url())))?;
+            .map_err(|e| {
+                SonoraError::Network(format!(
+                    "failed to build artwork client: {}",
+                    e.without_url()
+                ))
+            })?;
 
         let hot = Cache::builder()
             .max_capacity(256)
@@ -57,7 +65,12 @@ impl ArtworkService {
             .build();
 
         let downloads = Cache::builder().max_capacity(512).build();
-        Ok(Self { http, cache, hot, downloads })
+        Ok(Self {
+            http,
+            cache,
+            hot,
+            downloads,
+        })
     }
 
     pub fn read_cached_cover_sync(&self, hash: &str, size: CoverSize) -> Option<Vec<u8>> {
@@ -123,7 +136,10 @@ impl ArtworkService {
 
         // A single fetch writes both thumbnail sizes. Concurrent windows and
         // SMTC requests for this hash wait for that write and reuse the result.
-        let lock = self.downloads.get_with(hash.clone(), async { Default::default() }).await;
+        let lock = self
+            .downloads
+            .get_with(hash.clone(), async { Default::default() })
+            .await;
         let _guard = lock.lock().await;
         if let Some(bytes) = self.hot.get(&mem_key).await {
             return Ok((hash, bytes, None));
@@ -134,28 +150,24 @@ impl ArtworkService {
             return Ok((hash, bytes, None));
         }
 
-        let resp = self
-            .http
-            .get(&norm)
-            .send()
-            .await
-            .map_err(|e| SonoraError::Network(format!("cover download failed: {}", e.without_url())))?;
+        let resp = self.http.get(&norm).send().await.map_err(|e| {
+            SonoraError::Network(format!("cover download failed: {}", e.without_url()))
+        })?;
         if !resp.status().is_success() {
             return Err(SonoraError::Network(format!(
                 "cover download returned HTTP {}",
                 resp.status()
             )));
         }
-        let raw = resp
-            .bytes()
-            .await
-            .map_err(|e| SonoraError::Network(format!("cover body read failed: {}", e.without_url())))?;
+        let raw = resp.bytes().await.map_err(|e| {
+            SonoraError::Network(format!("cover body read failed: {}", e.without_url()))
+        })?;
         sonora_shared::record_net_rx_bytes(raw.len() as u64);
 
         let cache = self.cache.clone();
         let hash_clone = hash.clone();
-        let (thumb_256, large_800, palette) =
-            tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, Vec<u8>, ColorPalette), SonoraError> {
+        let (thumb_256, large_800, palette) = tokio::task::spawn_blocking(
+            move || -> Result<(Vec<u8>, Vec<u8>, ColorPalette), SonoraError> {
                 let img = image::load_from_memory(&raw)
                     .map_err(|e| SonoraError::Cache(format!("cover decode failed: {e}")))?;
                 let palette = extract_palette_oklch(&img);
@@ -167,21 +179,18 @@ impl ArtworkService {
                 cache.track_file(cache.cover_path(&hash_clone, CoverSize::Thumb256));
                 cache.track_file(cache.cover_path(&hash_clone, CoverSize::Large800));
                 Ok((b256, b800, palette))
-            })
-            .await
-            .map_err(|e| SonoraError::Internal(format!("artwork worker failed: {e}")))??;
+            },
+        )
+        .await
+        .map_err(|e| SonoraError::Internal(format!("artwork worker failed: {e}")))??;
 
         let chosen = match size {
             CoverSize::Thumb256 => {
-                self.hot
-                    .insert(format!("{hash}_800"), large_800)
-                    .await;
+                self.hot.insert(format!("{hash}_800"), large_800).await;
                 thumb_256
             }
             CoverSize::Large800 => {
-                self.hot
-                    .insert(format!("{hash}_256"), thumb_256)
-                    .await;
+                self.hot.insert(format!("{hash}_256"), thumb_256).await;
                 large_800
             }
         };

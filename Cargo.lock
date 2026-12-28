@@ -4303,7 +4303,7 @@ dependencies = [
 
 [[package]]
 name = "sonora-audio"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "biquad",
  "cpal",
@@ -4323,7 +4323,7 @@ dependencies = [
 
 [[package]]
 name = "sonora-bili"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "governor",
  "md5",
@@ -4342,7 +4342,7 @@ dependencies = [
 
 [[package]]
 name = "sonora-desktop"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "reqwest 0.12.28",
  "rfd",
@@ -4368,7 +4368,7 @@ dependencies = [
 
 [[package]]
 name = "sonora-os"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "global-hotkey",
  "raw-window-handle",
@@ -4381,15 +4381,16 @@ dependencies = [
 
 [[package]]
 name = "sonora-shared"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror 2.0.24",
 ]
 
 [[package]]
 name = "sonora-store"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "image",

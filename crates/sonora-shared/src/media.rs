@@ -715,19 +715,43 @@ mod tests {
     #[test]
     fn normalize_clip_segments_sorts_merges_and_filters_short() {
         let input = vec![
-            TrackClipSegment { start_ms: 10_000, end_ms: 20_000 },
-            TrackClipSegment { start_ms: 500, end_ms: 800 }, // 300ms -> dropped
-            TrackClipSegment { start_ms: 20_080, end_ms: 30_000 }, // gap 80ms -> merged
-            TrackClipSegment { start_ms: 50_000, end_ms: 60_000 },
-            TrackClipSegment { start_ms: 55_000, end_ms: 70_000 }, // overlap -> merged
-            TrackClipSegment { start_ms: 40_000, end_ms: 39_000 }, // reversed -> dropped
+            TrackClipSegment {
+                start_ms: 10_000,
+                end_ms: 20_000,
+            },
+            TrackClipSegment {
+                start_ms: 500,
+                end_ms: 800,
+            }, // 300ms -> dropped
+            TrackClipSegment {
+                start_ms: 20_080,
+                end_ms: 30_000,
+            }, // gap 80ms -> merged
+            TrackClipSegment {
+                start_ms: 50_000,
+                end_ms: 60_000,
+            },
+            TrackClipSegment {
+                start_ms: 55_000,
+                end_ms: 70_000,
+            }, // overlap -> merged
+            TrackClipSegment {
+                start_ms: 40_000,
+                end_ms: 39_000,
+            }, // reversed -> dropped
         ];
         let out = normalize_clip_segments(input);
         assert_eq!(
             out,
             vec![
-                TrackClipSegment { start_ms: 10_000, end_ms: 30_000 },
-                TrackClipSegment { start_ms: 50_000, end_ms: 70_000 },
+                TrackClipSegment {
+                    start_ms: 10_000,
+                    end_ms: 30_000
+                },
+                TrackClipSegment {
+                    start_ms: 50_000,
+                    end_ms: 70_000
+                },
             ]
         );
     }

@@ -52,7 +52,8 @@ pub fn clean_music_title(raw_title: &str, owner_name: &str) -> (String, String) 
 /// Parses standard LRC text into sorted `LyricLine`s, merging duplicate timestamps as bilingual translations.
 pub fn parse_lrc(content: &str) -> Vec<LyricLine> {
     static TIME_RE: OnceLock<Regex> = OnceLock::new();
-    let time_re = TIME_RE.get_or_init(|| Regex::new(r"\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]").unwrap());
+    let time_re =
+        TIME_RE.get_or_init(|| Regex::new(r"\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]").unwrap());
 
     let mut grouped: BTreeMap<u64, (String, Option<String>)> = BTreeMap::new();
     for raw_line in content.lines() {
@@ -205,7 +206,7 @@ struct NeteaseLyricBody {
 }
 
 /// Selects the best subtitle track: human Chinese > any human track > AI Chinese > first available.
-fn select_best_subtitle<'a>(subs: &'a [SubtitleTrackMeta]) -> Option<&'a SubtitleTrackMeta> {
+fn select_best_subtitle(subs: &[SubtitleTrackMeta]) -> Option<&SubtitleTrackMeta> {
     let valid: Vec<&SubtitleTrackMeta> = subs
         .iter()
         .filter(|s| !s.subtitle_url.trim().is_empty())
@@ -231,12 +232,20 @@ fn normalize_subtitle_url(raw: &str) -> String {
 }
 
 impl BiliClient {
-    pub async fn chapter_marks(&self,bvid:&str,cid:i64)->Result<String,SonoraError>{
-        let data:serde_json::Value=self.get_wbi_json("https://api.bilibili.com/x/player/wbi/v2",vec![("bvid".into(),bvid.to_owned()),("cid".into(),cid.to_string())]).await?;
-        let mut out=String::new();
-        for item in data["view_points"].as_array().into_iter().flatten(){
-            if let (Some(start),Some(title))=(item["from"].as_u64(),item["content"].as_str()){
-                out.push_str(&format!("[{}:{:02}]{}\n",start/60,start%60,title));
+    pub async fn chapter_marks(&self, bvid: &str, cid: i64) -> Result<String, SonoraError> {
+        let data: serde_json::Value = self
+            .get_wbi_json(
+                "https://api.bilibili.com/x/player/wbi/v2",
+                vec![
+                    ("bvid".into(), bvid.to_owned()),
+                    ("cid".into(), cid.to_string()),
+                ],
+            )
+            .await?;
+        let mut out = String::new();
+        for item in data["view_points"].as_array().into_iter().flatten() {
+            if let (Some(start), Some(title)) = (item["from"].as_u64(), item["content"].as_str()) {
+                out.push_str(&format!("[{}:{:02}]{}\n", start / 60, start % 60, title));
             }
         }
         Ok(out)
@@ -256,10 +265,7 @@ impl BiliClient {
             .get_wbi_json("https://api.bilibili.com/x/player/wbi/v2", params)
             .await?;
 
-        let subs = data
-            .subtitle
-            .map(|s| s.subtitles)
-            .unwrap_or_default();
+        let subs = data.subtitle.map(|s| s.subtitles).unwrap_or_default();
         if subs.is_empty() {
             return Ok(None);
         }
@@ -273,10 +279,9 @@ impl BiliClient {
         if !resp.status().is_success() {
             return Ok(None);
         }
-        let body: BiliSubtitleBody = resp
-            .json()
-            .await
-            .map_err(|e| SonoraError::Network(format!("subtitle JSON error: {}", e.without_url())))?;
+        let body: BiliSubtitleBody = resp.json().await.map_err(|e| {
+            SonoraError::Network(format!("subtitle JSON error: {}", e.without_url()))
+        })?;
         if body.body.is_empty() {
             return Ok(None);
         }
@@ -337,7 +342,9 @@ impl BiliClient {
             .timeout(Duration::from_secs(7))
             .send()
             .await
-            .map_err(|e| SonoraError::Network(format!("lrclib request failed: {}", e.without_url())))?;
+            .map_err(|e| {
+                SonoraError::Network(format!("lrclib request failed: {}", e.without_url()))
+            })?;
         if !resp.status().is_success() {
             return Ok(Vec::new());
         }
@@ -362,14 +369,15 @@ impl BiliClient {
             .timeout(Duration::from_secs(7))
             .send()
             .await
-            .map_err(|e| SonoraError::Network(format!("netease search failed: {}", e.without_url())))?;
+            .map_err(|e| {
+                SonoraError::Network(format!("netease search failed: {}", e.without_url()))
+            })?;
         if !resp.status().is_success() {
             return Ok(Vec::new());
         }
-        let parsed: NeteaseSearchResp = resp
-            .json()
-            .await
-            .map_err(|e| SonoraError::Network(format!("netease search JSON error: {}", e.without_url())))?;
+        let parsed: NeteaseSearchResp = resp.json().await.map_err(|e| {
+            SonoraError::Network(format!("netease search JSON error: {}", e.without_url()))
+        })?;
         let songs = parsed.result.map(|r| r.songs).unwrap_or_default();
 
         let mut candidates = Vec::new();

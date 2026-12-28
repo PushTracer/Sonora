@@ -33,7 +33,10 @@ const MAX_CONSECUTIVE_DECODE_ERRORS: usize = 8;
 /// Recovers typed `SonoraError` from `SymphoniaError::IoError` so transport/auth/range failures
 /// are NEVER misclassified as container/codec corruption (`DecodeCorrupted`).
 fn map_symphonia_io_error(err: &std::io::Error, context: &str) -> SonoraError {
-    if let Some(typed) = err.get_ref().and_then(|inner| inner.downcast_ref::<SonoraError>()) {
+    if let Some(typed) = err
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<SonoraError>())
+    {
         return typed.clone();
     }
     match err.kind() {
@@ -69,7 +72,10 @@ pub struct SymphoniaDecoder {
 }
 
 impl SymphoniaDecoder {
-    pub fn open(source: Box<dyn MediaSource>, extension_hint: Option<&str>) -> Result<Self, SonoraError> {
+    pub fn open(
+        source: Box<dyn MediaSource>,
+        extension_hint: Option<&str>,
+    ) -> Result<Self, SonoraError> {
         Self::open_with_seekable_flag(source, extension_hint, None)
     }
 
@@ -252,9 +258,9 @@ impl DecoderBackend for SymphoniaDecoder {
                 continue;
             }
 
-            let buf = self.sample_buf.get_or_insert_with(|| {
-                SampleBuffer::<f32>::new(decoded.capacity() as u64, spec)
-            });
+            let buf = self
+                .sample_buf
+                .get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
             if buf.capacity() < frames * ch {
                 *buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
             }
@@ -326,10 +332,8 @@ pub(crate) fn make_test_flac_stream(num_frames: usize, verbatim_every: usize) ->
     out.extend_from_slice(&(block_size as u16).to_be_bytes());
     out.extend_from_slice(&(block_size as u16).to_be_bytes());
     out.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
-    let packed: u64 = (44_100u64 << 44)
-        | (1u64 << 41)
-        | (15u64 << 36)
-        | (total_samples & ((1u64 << 36) - 1));
+    let packed: u64 =
+        (44_100u64 << 44) | (1u64 << 41) | (15u64 << 36) | (total_samples & ((1u64 << 36) - 1));
     out.extend_from_slice(&packed.to_be_bytes());
     out.extend_from_slice(&[0u8; 16]);
 
@@ -415,7 +419,10 @@ mod tests {
                 SeekFrom::End(n) => self.data.len() as i64 + n,
             };
             if next < 0 {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "neg seek"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "neg seek",
+                ));
             }
             self.pos = (next as usize).min(self.data.len());
             Ok(self.pos as u64)
@@ -448,11 +455,8 @@ mod tests {
         .unwrap();
         let mut out = Vec::new();
         let mut decoded_frames = 0usize;
-        loop {
-            match dec_eof.decode_stereo_f32(&mut out).unwrap() {
-                DecodeStatus::Frames(n) => decoded_frames += n,
-                DecodeStatus::Eof => break,
-            }
+        while let DecodeStatus::Frames(n) = dec_eof.decode_stereo_f32(&mut out).unwrap() {
+            decoded_frames += n;
         }
         assert_eq!(decoded_frames, 4 * 4096);
 

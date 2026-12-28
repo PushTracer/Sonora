@@ -89,7 +89,11 @@ fn trim_process_working_set(pid: u32) -> bool {
     unsafe {
         let mut handle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA, 0, pid);
         if handle.is_null() {
-            handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, 0, pid);
+            handle = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA,
+                0,
+                pid,
+            );
         }
         if handle.is_null() {
             return false;
@@ -172,39 +176,43 @@ impl PerfCollector {
                 };
             };
 
-            if st.refreshed.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(30)) {
-            st.system.refresh_processes_specifics(
-                ProcessesToUpdate::All,
-                true,
-                ProcessRefreshKind::nothing().with_cpu().with_memory(),
-            );
+            if st
+                .refreshed
+                .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(30))
+            {
+                st.system.refresh_processes_specifics(
+                    ProcessesToUpdate::All,
+                    true,
+                    ProcessRefreshKind::nothing().with_cpu().with_memory(),
+                );
 
-            // Build parent -> children map to include WebView2 subprocesses spawned by Sonora.
-            let mut children_map: HashMap<Pid, Vec<Pid>> = HashMap::new();
-            for (pid, proc_info) in st.system.processes() {
-                if let Some(parent) = proc_info.parent() {
-                    children_map.entry(parent).or_default().push(*pid);
+                // Build parent -> children map to include WebView2 subprocesses spawned by Sonora.
+                let mut children_map: HashMap<Pid, Vec<Pid>> = HashMap::new();
+                for (pid, proc_info) in st.system.processes() {
+                    if let Some(parent) = proc_info.parent() {
+                        children_map.entry(parent).or_default().push(*pid);
+                    }
                 }
-            }
 
-            let mut tree_pids: HashSet<Pid> = HashSet::new();
-            let mut stack = vec![st.self_pid];
-            while let Some(pid) = stack.pop() {
-                if tree_pids.insert(pid) {
-                    if let Some(kids) = children_map.get(&pid) {
-                        for &kid in kids {
-                            stack.push(kid);
+                let mut tree_pids: HashSet<Pid> = HashSet::new();
+                let mut stack = vec![st.self_pid];
+                while let Some(pid) = stack.pop() {
+                    if tree_pids.insert(pid) {
+                        if let Some(kids) = children_map.get(&pid) {
+                            for &kid in kids {
+                                stack.push(kid);
+                            }
                         }
                     }
                 }
-            }
 
-            st.tree = tree_pids.into_iter().collect();
-            st.refreshed = Some(now);
+                st.tree = tree_pids.into_iter().collect();
+                st.refreshed = Some(now);
             } else {
                 let PerfState { system, tree, .. } = &mut *st;
                 system.refresh_processes_specifics(
-                    ProcessesToUpdate::Some(tree), true,
+                    ProcessesToUpdate::Some(tree),
+                    true,
                     ProcessRefreshKind::nothing().with_cpu().with_memory(),
                 );
             }
@@ -328,7 +336,10 @@ mod tests {
     #[test]
     fn windows_private_working_set_returns_positive_bytes() {
         let bytes = query_private_working_set_bytes(std::process::id());
-        assert!(bytes.is_some(), "expected K32GetProcessMemoryInfo to succeed");
+        assert!(
+            bytes.is_some(),
+            "expected K32GetProcessMemoryInfo to succeed"
+        );
         assert!(bytes.unwrap() > 0, "expected private working set > 0");
     }
 

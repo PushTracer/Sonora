@@ -22,7 +22,11 @@ struct RawFolder {
     id: i64,
     #[serde(default, deserialize_with = "crate::client::null_default")]
     mid: i64,
-    #[serde(rename = "type", default, deserialize_with = "crate::client::null_default")]
+    #[serde(
+        rename = "type",
+        default,
+        deserialize_with = "crate::client::null_default"
+    )]
     folder_type: i64,
     #[serde(default, deserialize_with = "crate::client::null_default")]
     title: String,

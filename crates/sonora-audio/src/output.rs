@@ -147,7 +147,11 @@ impl AudioOutputFactory for CpalOutputFactory {
             });
         }
         // Keep default device first for clean UI presentation.
-        list.sort_by(|a, b| b.is_default.cmp(&a.is_default).then_with(|| a.name.cmp(&b.name)));
+        list.sort_by(|a, b| {
+            b.is_default
+                .cmp(&a.is_default)
+                .then_with(|| a.name.cmp(&b.name))
+        });
         Ok(list)
     }
 
@@ -159,9 +163,7 @@ impl AudioOutputFactory for CpalOutputFactory {
 
     fn open(&self, preferred_device_id: Option<&str>) -> Result<OpenedAudioOutput, SonoraError> {
         let host = cpal::default_host();
-        let requested = preferred_device_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let requested = preferred_device_id.map(str::trim).filter(|s| !s.is_empty());
 
         let device = if let Some(target_id) = requested {
             let mut found = None;
@@ -184,9 +186,11 @@ impl AudioOutputFactory for CpalOutputFactory {
         let device_name = device
             .name()
             .unwrap_or_else(|_| requested.unwrap_or("Default Output").to_string());
-        let supported = device
-            .default_output_config()
-            .map_err(|e| SonoraError::Audio(format!("failed to query output config for {device_name}: {e}")))?;
+        let supported = device.default_output_config().map_err(|e| {
+            SonoraError::Audio(format!(
+                "failed to query output config for {device_name}: {e}"
+            ))
+        })?;
 
         let sample_rate = supported.sample_rate().0;
         let out_channels = supported.channels().max(1);
@@ -410,7 +414,7 @@ impl CallbackState {
                     self.last_r = frame.r;
                     self.fade_step = 0;
                     self.flags.played_frames.fetch_add(1, Ordering::Relaxed);
-                    self.flags.listen_frames.fetch_add(1,Ordering::Relaxed);
+                    self.flags.listen_frames.fetch_add(1, Ordering::Relaxed);
                     return (frame.l, frame.r);
                 }
                 Err(_) => {
@@ -618,9 +622,17 @@ mod tests {
         // First consumer callback MUST output ONLY Track C frames with ZERO leakage of A or B!
         let mut out = vec![0.0f32; 200];
         cb.fill_f32(&mut out, 2);
-        for frame in out.chunks_exact(2) {
-            assert!((frame[0] - 0.25).abs() < 1e-6, "stale sample leaked: {}", frame[0]);
-            assert!((frame[1] + 0.25).abs() < 1e-6, "stale sample leaked: {}", frame[1]);
+        for frame in out.as_chunks::<2>().0 {
+            assert!(
+                (frame[0] - 0.25).abs() < 1e-6,
+                "stale sample leaked: {}",
+                frame[0]
+            );
+            assert!(
+                (frame[1] + 0.25).abs() < 1e-6,
+                "stale sample leaked: {}",
+                frame[1]
+            );
         }
         assert_eq!(flags.played_frames.load(Ordering::Relaxed), 100);
         assert_eq!(flags.underrun_count.load(Ordering::Relaxed), 0);
@@ -661,7 +673,7 @@ mod tests {
         assert_eq!(flags.underrun_count.load(Ordering::Relaxed), 0);
 
         // Now simulate normal playback underrun (draining_eof = false, ring empty):
-        assert_eq!(flags.listen_frames.load(Ordering::Relaxed),80);
+        assert_eq!(flags.listen_frames.load(Ordering::Relaxed), 80);
         // underrun_count increments while played_frames stays strictly frozen!
         flags.draining_eof.store(false, Ordering::Release);
         flags.eof_drained.store(false, Ordering::Release);
@@ -676,6 +688,9 @@ mod tests {
         flags.is_playing.store(true, Ordering::Release);
         cb.fill_f32(&mut empty_buf, 2);
         assert_eq!(flags.underrun_events.load(Ordering::Relaxed), 2);
-        assert_eq!(flags.underrun_count.load(Ordering::Relaxed) * 1000 / 48000, 2);
+        assert_eq!(
+            flags.underrun_count.load(Ordering::Relaxed) * 1000 / 48000,
+            2
+        );
     }
 }

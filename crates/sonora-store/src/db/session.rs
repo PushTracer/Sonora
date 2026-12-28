@@ -3,8 +3,15 @@ use super::*;
 impl Database {
     // Checkpoint only the currently playing identity and position. A full
     // session save clears the checkpoint in the same transaction.
-    pub async fn checkpoint_position(&self, bvid: &str, cid: i64, pos: u64, now: i64) -> Result<(), SonoraError> {
-        let raw = serde_json::to_string(&(bvid, cid, pos)).map_err(|e| SonoraError::Database(e.to_string()))?;
+    pub async fn checkpoint_position(
+        &self,
+        bvid: &str,
+        cid: i64,
+        pos: u64,
+        now: i64,
+    ) -> Result<(), SonoraError> {
+        let raw = serde_json::to_string(&(bvid, cid, pos))
+            .map_err(|e| SonoraError::Database(e.to_string()))?;
         sqlx::query("INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES ('position_checkpoint', ?1, ?2)")
             .bind(raw).bind(now).execute(&self.pool).await.map_err(db_err)?;
         Ok(())
@@ -25,8 +32,14 @@ impl Database {
         match serde_json::from_str::<PersistedPlaybackSession>(&json) {
             Ok(mut session) => {
                 let raw: Option<String> = r.get("checkpoint");
-                if let Some((bvid,cid,pos)) = raw.and_then(|v| serde_json::from_str::<(String,i64,u64)>(&v).ok()) {
-                    if session.current_index.and_then(|i| session.items.get(i)).is_some_and(|t| t.bvid == bvid && t.cid == cid) {
+                if let Some((bvid, cid, pos)) =
+                    raw.and_then(|v| serde_json::from_str::<(String, i64, u64)>(&v).ok())
+                {
+                    if session
+                        .current_index
+                        .and_then(|i| session.items.get(i))
+                        .is_some_and(|t| t.bvid == bvid && t.cid == cid)
+                    {
                         session.position_ms = pos;
                     }
                 }
@@ -61,9 +74,11 @@ impl Database {
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
-        sqlx::query("DELETE FROM app_settings WHERE key='position_checkpoint'").execute(&mut *tx).await.map_err(db_err)?;
+        sqlx::query("DELETE FROM app_settings WHERE key='position_checkpoint'")
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
         tx.commit().await.map_err(db_err)?;
         Ok(())
     }
-
 }

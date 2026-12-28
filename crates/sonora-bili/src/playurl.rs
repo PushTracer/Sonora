@@ -43,9 +43,17 @@ pub struct DashDolbyContainer {
 #[derive(Debug, Clone, Deserialize)]
 pub struct DashStream {
     pub id: u32,
-    #[serde(rename = "baseUrl", default, deserialize_with = "crate::client::null_default")]
+    #[serde(
+        rename = "baseUrl",
+        default,
+        deserialize_with = "crate::client::null_default"
+    )]
     pub base_url: String,
-    #[serde(rename = "base_url", default, deserialize_with = "crate::client::null_default")]
+    #[serde(
+        rename = "base_url",
+        default,
+        deserialize_with = "crate::client::null_default"
+    )]
     pub base_url_snake: String,
     #[serde(rename = "backupUrl", default)]
     pub backup_url: Option<Vec<String>>,
@@ -53,9 +61,17 @@ pub struct DashStream {
     pub backup_url_snake: Option<Vec<String>>,
     #[serde(default, deserialize_with = "crate::client::null_default")]
     pub bandwidth: u64,
-    #[serde(rename = "mimeType", default, deserialize_with = "crate::client::null_default")]
+    #[serde(
+        rename = "mimeType",
+        default,
+        deserialize_with = "crate::client::null_default"
+    )]
     pub mime_type: String,
-    #[serde(rename = "mime_type", default, deserialize_with = "crate::client::null_default")]
+    #[serde(
+        rename = "mime_type",
+        default,
+        deserialize_with = "crate::client::null_default"
+    )]
     pub mime_type_snake: String,
     #[serde(default, deserialize_with = "crate::client::null_default")]
     pub codecs: String,
@@ -147,12 +163,13 @@ pub fn select_best_audio_stream(
     if !primary.is_empty() {
         urls.push(primary.clone());
     }
-    for backup_list in [&chosen.backup_url, &chosen.backup_url_snake] {
-        if let Some(backups) = backup_list {
-            for b in backups {
-                if !b.is_empty() && !urls.contains(b) {
-                    urls.push(b.clone());
-                }
+    for backups in [&chosen.backup_url, &chosen.backup_url_snake]
+        .into_iter()
+        .flatten()
+    {
+        for b in backups {
+            if !b.is_empty() && !urls.contains(b) {
+                urls.push(b.clone());
             }
         }
     }
@@ -210,7 +227,9 @@ mod tests {
             id,
             base_url: format!("https://{host}/stream/{id}.m4s"),
             base_url_snake: String::new(),
-            backup_url: Some(vec![format!("https://backup.bilivideo.com/stream/{id}.m4s")]),
+            backup_url: Some(vec![format!(
+                "https://backup.bilivideo.com/stream/{id}.m4s"
+            )]),
             backup_url_snake: None,
             bandwidth,
             mime_type: "audio/mp4".into(),
@@ -223,10 +242,20 @@ mod tests {
     fn auto_max_prefers_hires_flac_over_dolby_and_aac() {
         let dash = DashPayload {
             flac: Some(DashFlacContainer {
-                audio: Some(mk_stream(AUDIO_ID_HIRES_FLAC, "fLaC", 3_500_000, "cdn1.bilivideo.com")),
+                audio: Some(mk_stream(
+                    AUDIO_ID_HIRES_FLAC,
+                    "fLaC",
+                    3_500_000,
+                    "cdn1.bilivideo.com",
+                )),
             }),
             dolby: Some(DashDolbyContainer {
-                audio: Some(vec![mk_stream(AUDIO_ID_DOLBY, "ec-3", 640_000, "cdn-d.bilivideo.com")]),
+                audio: Some(vec![mk_stream(
+                    AUDIO_ID_DOLBY,
+                    "ec-3",
+                    640_000,
+                    "cdn-d.bilivideo.com",
+                )]),
             }),
             audio: vec![
                 mk_stream(AUDIO_ID_HQ_AAC, "mp4a.40.2", 320_000, "cdn2.bilivideo.com"),
@@ -250,8 +279,18 @@ mod tests {
             dolby: None,
             audio: vec![
                 mk_stream(AUDIO_ID_DOLBY, "ec-3", 640_000, "cdn-dolby.bilivideo.com"),
-                mk_stream(AUDIO_ID_HQ_AAC, "mp4a.40.2", 192_000, "cdn-hq.bilivideo.com"),
-                mk_stream(AUDIO_ID_STD_AAC, "mp4a.40.2", 132_000, "cdn-std.bilivideo.com"),
+                mk_stream(
+                    AUDIO_ID_HQ_AAC,
+                    "mp4a.40.2",
+                    192_000,
+                    "cdn-hq.bilivideo.com",
+                ),
+                mk_stream(
+                    AUDIO_ID_STD_AAC,
+                    "mp4a.40.2",
+                    132_000,
+                    "cdn-std.bilivideo.com",
+                ),
             ],
         };
 
@@ -264,7 +303,12 @@ mod tests {
         let dash = DashPayload {
             flac: None,
             dolby: None,
-            audio: vec![mk_stream(AUDIO_ID_HQ_AAC, "mp4a.40.2", 192_000, "cdn.bilivideo.com")],
+            audio: vec![mk_stream(
+                AUDIO_ID_HQ_AAC,
+                "mp4a.40.2",
+                192_000,
+                "cdn.bilivideo.com",
+            )],
         };
 
         let chosen =
@@ -277,7 +321,12 @@ mod tests {
     fn respect_high_aac_and_data_saver_prefs() {
         let dash = DashPayload {
             flac: Some(DashFlacContainer {
-                audio: Some(mk_stream(AUDIO_ID_HIRES_FLAC, "fLaC", 3_000_000, "cdn1.bilivideo.com")),
+                audio: Some(mk_stream(
+                    AUDIO_ID_HIRES_FLAC,
+                    "fLaC",
+                    3_000_000,
+                    "cdn1.bilivideo.com",
+                )),
             }),
             dolby: None,
             audio: vec![
@@ -296,7 +345,8 @@ mod tests {
 
     #[test]
     fn null_audio_array_deserializes_safely() {
-        let dash: DashPayload = serde_json::from_str(r#"{"audio": null, "flac": null, "dolby": null}"#).unwrap();
+        let dash: DashPayload =
+            serde_json::from_str(r#"{"audio": null, "flac": null, "dolby": null}"#).unwrap();
         assert!(dash.audio.is_empty());
     }
 
@@ -344,7 +394,10 @@ mod tests {
         ];
         for (pref, wire) in cases {
             assert_eq!(serde_json::to_string(&pref).unwrap(), wire);
-            assert_eq!(serde_json::from_str::<AudioQualityPref>(wire).unwrap(), pref);
+            assert_eq!(
+                serde_json::from_str::<AudioQualityPref>(wire).unwrap(),
+                pref
+            );
         }
         // Legacy serialized name from 0.1.0 must still deserialize cleanly.
         let legacy: AudioQualityPref =

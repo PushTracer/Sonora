@@ -23,9 +23,9 @@ use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 
 pub mod backup;
 pub mod history;
-mod session;
-mod replacement;
 pub mod media;
+mod replacement;
+mod session;
 pub mod studio;
 
 pub const DEFAULT_LIBRARY_ID: &str = "default_library";
@@ -210,24 +210,15 @@ fn eval_smart_rule(
                 }
                 SmartRuleOp::Equals => {
                     !needle.is_empty()
-                        && view
-                            .tags
-                            .iter()
-                            .any(|t| t.trim().to_lowercase() == needle)
+                        && view.tags.iter().any(|t| t.trim().to_lowercase() == needle)
                 }
                 SmartRuleOp::NotEquals => {
                     needle.is_empty()
-                        || !view
-                            .tags
-                            .iter()
-                            .any(|t| t.trim().to_lowercase() == needle)
+                        || !view.tags.iter().any(|t| t.trim().to_lowercase() == needle)
                 }
                 _ => {
                     !needle.is_empty()
-                        && view
-                            .tags
-                            .iter()
-                            .any(|t| t.trim().to_lowercase() == needle)
+                        && view.tags.iter().any(|t| t.trim().to_lowercase() == needle)
                 }
             }
         }
@@ -248,7 +239,9 @@ fn eval_smart_rule(
         }
         SmartRuleField::HasClip => eval_bool_op(has_clip, rule.op, &rule.value),
         SmartRuleField::IsFavorited => eval_bool_op(is_favorited, rule.op, &rule.value),
-        SmartRuleField::IsMultiPart => eval_bool_op(view.track.page_count > 1, rule.op, &rule.value),
+        SmartRuleField::IsMultiPart => {
+            eval_bool_op(view.track.page_count > 1, rule.op, &rule.value)
+        }
     }
 }
 
@@ -270,7 +263,9 @@ fn row_to_fav_folder(r: sqlx::sqlite::SqliteRow) -> FavFolder {
     let kind_str: String = r.get("kind");
     let is_priv: i32 = r.get("is_private");
     let is_def: i32 = r.try_get("is_default").unwrap_or(0);
-    let account_mid: i64 = r.try_get("account_mid").unwrap_or_else(|_| r.get("owner_mid"));
+    let account_mid: i64 = r
+        .try_get("account_mid")
+        .unwrap_or_else(|_| r.get("owner_mid"));
     FavFolder {
         media_id: r.get("media_id"),
         owner_mid: r.get("owner_mid"),
@@ -610,9 +605,8 @@ impl Database {
     /// Creates a WAL-consistent online SQLite backup using `VACUUM INTO`, verifying integrity.
     pub async fn create_consistent_backup(&self, dest: &Path) -> Result<PathBuf, SonoraError> {
         if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                SonoraError::Database(format!("failed to create backup dir: {e}"))
-            })?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| SonoraError::Database(format!("failed to create backup dir: {e}")))?;
         }
         if dest.exists() {
             let _ = std::fs::remove_file(dest);
@@ -659,12 +653,14 @@ impl Database {
     }
 
     /// Restores a database file from a verified backup and cleans stale WAL/SHM sidecar files.
-    pub async fn restore_from_backup(db_path: &Path, backup_path: &Path) -> Result<(), SonoraError> {
+    pub async fn restore_from_backup(
+        db_path: &Path,
+        backup_path: &Path,
+    ) -> Result<(), SonoraError> {
         Self::verify_sqlite_file_integrity(backup_path).await?;
         if let Some(parent) = db_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                SonoraError::Database(format!("failed to create restore dir: {e}"))
-            })?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| SonoraError::Database(format!("failed to create restore dir: {e}")))?;
         }
         let tmp_path = db_path.with_extension("restore.tmp");
         std::fs::copy(backup_path, &tmp_path).map_err(|e| {
@@ -775,13 +771,17 @@ impl Database {
         }
 
         if current_version < 6 {
-            let mut tx=self.pool.begin().await.map_err(db_err)?;
+            let mut tx = self.pool.begin().await.map_err(db_err)?;
             sqlx::query("CREATE TABLE replacement_undo(id INTEGER PRIMARY KEY CHECK(id=1),old TEXT,new TEXT,cid INTEGER,items TEXT,prev TEXT,next TEXT)").execute(&mut *tx).await.map_err(db_err)?;
             sqlx::query("CREATE TABLE local_media(bvid TEXT PRIMARY KEY REFERENCES tracks(bvid) ON DELETE CASCADE,root TEXT NOT NULL,path TEXT NOT NULL)").execute(&mut *tx).await.map_err(db_err)?;
             sqlx::query("CREATE TABLE offline_links(bvid TEXT,cid INTEGER,local TEXT REFERENCES local_media(bvid) ON DELETE CASCADE,PRIMARY KEY(bvid,cid))").execute(&mut *tx).await.map_err(db_err)?;
             sqlx::query("CREATE TABLE listening(bucket INTEGER NOT NULL,bvid TEXT NOT NULL,cid INTEGER NOT NULL,title TEXT NOT NULL,artist TEXT NOT NULL,played_us INTEGER NOT NULL,PRIMARY KEY(bucket,bvid,cid))").execute(&mut *tx).await.map_err(db_err)?;
-            if fail_on_version==Some(6){return Err(SonoraError::Database("injected migration failure v6".into()))}
-            Self::record_migration_tx(&mut tx,6,"006_library_and_listening").await?;
+            if fail_on_version == Some(6) {
+                return Err(SonoraError::Database(
+                    "injected migration failure v6".into(),
+                ));
+            }
+            Self::record_migration_tx(&mut tx, 6, "006_library_and_listening").await?;
             tx.commit().await.map_err(db_err)?;
         }
         // Verify foreign key integrity after migration completes.
@@ -830,7 +830,10 @@ impl Database {
         for stmt in SCHEMA_SQL.split(';') {
             let trimmed = stmt.trim();
             if !trimmed.is_empty() {
-                sqlx::query(trimmed).execute(&mut *tx).await.map_err(db_err)?;
+                sqlx::query(trimmed)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
             }
         }
         // Backwards-compatible column upgrade for existing databases created before P06.
@@ -1019,10 +1022,12 @@ impl Database {
             .iter()
             .any(|r| r.get::<String, _>("name") == "account_mid")
         {
-            sqlx::query("ALTER TABLE fav_folders ADD COLUMN account_mid INTEGER NOT NULL DEFAULT 0")
-                .execute(&mut *tx)
-                .await
-                .map_err(db_err)?;
+            sqlx::query(
+                "ALTER TABLE fav_folders ADD COLUMN account_mid INTEGER NOT NULL DEFAULT 0",
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
             sqlx::query("UPDATE fav_folders SET account_mid = owner_mid WHERE account_mid = 0")
                 .execute(&mut *tx)
                 .await
@@ -1402,13 +1407,12 @@ impl Database {
     }
 
     pub async fn list_folder_track_bvids(&self, media_id: i64) -> Result<Vec<String>, SonoraError> {
-        let rows = sqlx::query(
-            "SELECT bvid FROM folder_tracks WHERE media_id = ?1 ORDER BY position ASC",
-        )
-        .bind(media_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db_err)?;
+        let rows =
+            sqlx::query("SELECT bvid FROM folder_tracks WHERE media_id = ?1 ORDER BY position ASC")
+                .bind(media_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db_err)?;
         Ok(rows.into_iter().map(|r| r.get("bvid")).collect())
     }
 
@@ -1653,14 +1657,12 @@ impl Database {
         account_mid: i64,
         media_id: i64,
     ) -> Result<(), SonoraError> {
-        sqlx::query(
-            "DELETE FROM fav_sync_checkpoints WHERE account_mid = ?1 AND media_id = ?2",
-        )
-        .bind(account_mid)
-        .bind(media_id)
-        .execute(&self.pool)
-        .await
-        .map_err(db_err)?;
+        sqlx::query("DELETE FROM fav_sync_checkpoints WHERE account_mid = ?1 AND media_id = ?2")
+            .bind(account_mid)
+            .bind(media_id)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
         Ok(())
     }
 
@@ -1814,7 +1816,10 @@ impl Database {
                         item_id: Some(li.item_id.clone()),
                         bvid: li.track.bvid.clone(),
                         cid: li.cid,
-                        title: li.custom_title.clone().unwrap_or_else(|| li.track.title.clone()),
+                        title: li
+                            .custom_title
+                            .clone()
+                            .unwrap_or_else(|| li.track.title.clone()),
                         owner_name: li.track.owner_name.clone(),
                         has_local_custom_fields: has_custom,
                         has_clips,
@@ -2048,10 +2053,8 @@ impl Database {
                 })
                 .collect();
 
-            let staged_map: std::collections::HashMap<&str, &FolderTrackItem> = staged
-                .iter()
-                .map(|i| (i.track.bvid.as_str(), i))
-                .collect();
+            let staged_map: std::collections::HashMap<&str, &FolderTrackItem> =
+                staged.iter().map(|i| (i.track.bvid.as_str(), i)).collect();
             let existing_bvids: std::collections::HashSet<String> =
                 existing_items.iter().map(|i| i.bvid.clone()).collect();
 
@@ -2320,10 +2323,9 @@ impl Database {
         };
 
         let mut order: Vec<(String, i64)> = Vec::new();
-        let mut grouped: std::collections::HashMap<
-            (String, i64),
-            (Track, Vec<String>, Vec<String>),
-        > = std::collections::HashMap::new();
+        type ScanGroup = (Track, Vec<String>, Vec<String>);
+        let mut grouped: std::collections::HashMap<(String, i64), ScanGroup> =
+            std::collections::HashMap::new();
 
         for r in rows {
             let bvid: String = r.get("bvid");
@@ -2464,9 +2466,18 @@ impl Database {
         let _guard = self.playlist_write_lock.lock().await;
         let mut tx = self.pool.begin().await.map_err(db_err)?;
 
-        let before=replacement::snapshot(&mut tx,old_bvid,&new_track.bvid,new_cid).await?;
-        let items:Vec<(String,i64)>=sqlx::query_as("SELECT item_id,cid FROM local_playlist_items WHERE bvid=?1 AND (?2=0 OR cid=?2)").bind(old_bvid).bind(old_cid).fetch_all(&mut *tx).await.map_err(db_err)?;
-        if items.is_empty(){return Err(SonoraError::NotFound("待替换条目已变更".into()))}
+        let before = replacement::snapshot(&mut tx, old_bvid, &new_track.bvid, new_cid).await?;
+        let items: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT item_id,cid FROM local_playlist_items WHERE bvid=?1 AND (?2=0 OR cid=?2)",
+        )
+        .bind(old_bvid)
+        .bind(old_cid)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if items.is_empty() {
+            return Err(SonoraError::NotFound("待替换条目已变更".into()));
+        }
         // 1. Upsert replacement track and its parts.
         let palette_json = new_track
             .palette
@@ -2560,12 +2571,11 @@ impl Database {
         .map_err(db_err)?;
 
         // 3. Migrate local favorite membership if `old_bvid` was favorited locally.
-        if let Some(fav_row) =
-            sqlx::query("SELECT added_at FROM local_favorites WHERE bvid = ?1")
-                .bind(old_bvid)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(db_err)?
+        if let Some(fav_row) = sqlx::query("SELECT added_at FROM local_favorites WHERE bvid = ?1")
+            .bind(old_bvid)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?
         {
             let added_at: i64 = fav_row.get("added_at");
             sqlx::query(
@@ -2608,13 +2618,12 @@ impl Database {
             let old_default_key = format!("{old_bvid}:0");
 
             // Migrate exact clip (or fallback default clip if exact is absent) to `(new_bvid, new_cid)`.
-            let source_clip_row = sqlx::query(
-                "SELECT segments_json FROM track_clips WHERE track_key = ?1",
-            )
-            .bind(&old_exact_key)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db_err)?;
+            let source_clip_row =
+                sqlx::query("SELECT segments_json FROM track_clips WHERE track_key = ?1")
+                    .bind(&old_exact_key)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
 
             let source_clip_row = match source_clip_row {
                 Some(r) => Some(r),
@@ -2672,13 +2681,12 @@ impl Database {
                         .map_err(db_err)?
                 {
                     let new_def_key = format!("{}:0", new_track.bvid);
-                    let exists_new_def: i64 = sqlx::query_scalar(
-                        "SELECT COUNT(*) FROM track_clips WHERE track_key = ?1",
-                    )
-                    .bind(&new_def_key)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(db_err)?;
+                    let exists_new_def: i64 =
+                        sqlx::query_scalar("SELECT COUNT(*) FROM track_clips WHERE track_key = ?1")
+                            .bind(&new_def_key)
+                            .fetch_one(&mut *tx)
+                            .await
+                            .map_err(db_err)?;
                     if exists_new_def == 0 {
                         let raw_json: String = def_row.get("segments_json");
                         if let Ok(orig_segs) =
@@ -2686,8 +2694,7 @@ impl Database {
                         {
                             let clamped = normalize_clip_segments_clamped(orig_segs, max_dur_ms);
                             if !clamped.is_empty() {
-                                let new_json =
-                                    serde_json::to_string(&clamped).unwrap_or_default();
+                                let new_json = serde_json::to_string(&clamped).unwrap_or_default();
                                 sqlx::query(
                                     "INSERT INTO track_clips (track_key, bvid, cid, segments_json, updated_at) VALUES (?1, ?2, 0, ?3, ?4)",
                                 )
@@ -2828,8 +2835,17 @@ impl Database {
             }
         }
 
-        let after=replacement::snapshot(&mut tx,old_bvid,&new_track.bvid,new_cid).await?;
-        sqlx::query("INSERT OR REPLACE INTO replacement_undo VALUES(1,?,?,?,?,?,?)").bind(old_bvid).bind(&new_track.bvid).bind(new_cid).bind(serde_json::json!(items).to_string()).bind(serde_json::json!(before).to_string()).bind(serde_json::json!(after).to_string()).execute(&mut *tx).await.map_err(db_err)?;
+        let after = replacement::snapshot(&mut tx, old_bvid, &new_track.bvid, new_cid).await?;
+        sqlx::query("INSERT OR REPLACE INTO replacement_undo VALUES(1,?,?,?,?,?,?)")
+            .bind(old_bvid)
+            .bind(&new_track.bvid)
+            .bind(new_cid)
+            .bind(serde_json::json!(items).to_string())
+            .bind(serde_json::json!(before).to_string())
+            .bind(serde_json::json!(after).to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
         tx.commit().await.map_err(db_err)?;
 
         Ok(TrackReplacementResult {
@@ -3192,12 +3208,11 @@ impl Database {
         let _guard = self.playlist_write_lock.lock().await;
         let mut tx = self.pool.begin().await.map_err(db_err)?;
 
-        let exists: Option<i64> =
-            sqlx::query_scalar("SELECT 1 FROM local_playlists WHERE id = ?1")
-                .bind(playlist_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(db_err)?;
+        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM local_playlists WHERE id = ?1")
+            .bind(playlist_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
         if exists.is_none() {
             return Err(SonoraError::NotFound(format!(
                 "playlist not found: {playlist_id}"
@@ -3304,7 +3319,9 @@ impl Database {
         now: i64,
     ) -> Result<LocalPlaylist, SonoraError> {
         if items.is_empty() {
-            return Err(SonoraError::InvalidInput("no tracks selected to import".into()));
+            return Err(SonoraError::InvalidInput(
+                "no tracks selected to import".into(),
+            ));
         }
 
         let _guard = self.playlist_write_lock.lock().await;
@@ -3842,13 +3859,12 @@ impl Database {
     ) -> Result<(), SonoraError> {
         let tags_json = encode_tags_json(tags);
         let mut tx = self.pool.begin().await.map_err(db_err)?;
-        let playlist_id: Option<String> = sqlx::query_scalar(
-            "SELECT playlist_id FROM local_playlist_items WHERE item_id = ?1",
-        )
-        .bind(item_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db_err)?;
+        let playlist_id: Option<String> =
+            sqlx::query_scalar("SELECT playlist_id FROM local_playlist_items WHERE item_id = ?1")
+                .bind(item_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
         let Some(pid) = playlist_id else {
             return Err(SonoraError::NotFound(format!(
                 "playlist item not found: {item_id}"
@@ -3896,13 +3912,12 @@ impl Database {
         let tags_json = encode_tags_json(&dedup_tags);
 
         let mut tx = self.pool.begin().await.map_err(db_err)?;
-        let playlist_id: Option<String> = sqlx::query_scalar(
-            "SELECT playlist_id FROM local_playlist_items WHERE item_id = ?1",
-        )
-        .bind(item_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db_err)?;
+        let playlist_id: Option<String> =
+            sqlx::query_scalar("SELECT playlist_id FROM local_playlist_items WHERE item_id = ?1")
+                .bind(item_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
         let Some(pid) = playlist_id else {
             return Err(SonoraError::NotFound(format!(
                 "playlist item not found: {item_id}"
@@ -4065,40 +4080,40 @@ impl Database {
         &self,
         playlist_id: Option<&str>,
     ) -> Result<Vec<DuplicateGroup>, SonoraError> {
-        let target_playlists: Vec<(String, String)> =
-            if let Some(pid) = playlist_id.map(str::trim).filter(|s| !s.is_empty()) {
-                let row = sqlx::query("SELECT id, title FROM local_playlists WHERE id = ?1")
-                    .bind(pid)
-                    .fetch_optional(&self.pool)
-                    .await
-                    .map_err(db_err)?;
-                match row {
-                    Some(r) => vec![(r.get("id"), r.get("title"))],
-                    None => Vec::new(),
-                }
-            } else {
-                let rows = sqlx::query(
+        let target_playlists: Vec<(String, String)> = if let Some(pid) =
+            playlist_id.map(str::trim).filter(|s| !s.is_empty())
+        {
+            let row = sqlx::query("SELECT id, title FROM local_playlists WHERE id = ?1")
+                .bind(pid)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_err)?;
+            match row {
+                Some(r) => vec![(r.get("id"), r.get("title"))],
+                None => Vec::new(),
+            }
+        } else {
+            let rows = sqlx::query(
                     "SELECT id, title FROM local_playlists ORDER BY CASE WHEN id = 'default_library' THEN 0 ELSE 1 END, updated_at DESC",
                 )
                 .fetch_all(&self.pool)
                 .await
                 .map_err(db_err)?;
-                rows.into_iter()
-                    .map(|r| (r.get("id"), r.get("title")))
-                    .collect()
-            };
+            rows.into_iter()
+                .map(|r| (r.get("id"), r.get("title")))
+                .collect()
+        };
 
         if target_playlists.is_empty() {
             return Ok(Vec::new());
         }
 
         // Load P1 cid lookup per bvid so (bvid, cid=0) and (bvid, first_cid) only group when clips match.
-        let part_rows = sqlx::query(
-            "SELECT bvid, cid FROM track_parts WHERE page_num = 1 ORDER BY bvid, cid",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db_err)?;
+        let part_rows =
+            sqlx::query("SELECT bvid, cid FROM track_parts WHERE page_num = 1 ORDER BY bvid, cid")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db_err)?;
         let mut first_part_cid: std::collections::HashMap<String, i64> =
             std::collections::HashMap::new();
         for r in part_rows {
@@ -4127,15 +4142,13 @@ impl Database {
         }
 
         let effective_clip_sig = |bvid: &str, cid: i64| -> String {
-            let segs = clips_map
-                .get(&(bvid.to_string(), cid))
-                .or_else(|| {
-                    if cid > 0 {
-                        clips_map.get(&(bvid.to_string(), 0))
-                    } else {
-                        None
-                    }
-                });
+            let segs = clips_map.get(&(bvid.to_string(), cid)).or_else(|| {
+                if cid > 0 {
+                    clips_map.get(&(bvid.to_string(), 0))
+                } else {
+                    None
+                }
+            });
             match segs {
                 Some(list) if !list.is_empty() => list
                     .iter()
@@ -4162,7 +4175,12 @@ impl Database {
                     item.cid
                 };
                 buckets
-                    .entry((item.track.bvid.clone(), norm_cid, item.segment_id.clone(), sig))
+                    .entry((
+                        item.track.bvid.clone(),
+                        norm_cid,
+                        item.segment_id.clone(),
+                        sig,
+                    ))
                     .or_default()
                     .push(item);
             }
@@ -4230,12 +4248,16 @@ impl Database {
         now: i64,
     ) -> Result<DuplicateMergeResult, SonoraError> {
         if remove_item_ids.is_empty() {
-            return Err(SonoraError::InvalidInput("未选择需要合并移除的重复项".into()));
+            return Err(SonoraError::InvalidInput(
+                "未选择需要合并移除的重复项".into(),
+            ));
         }
         let remove_set: std::collections::HashSet<&str> =
             remove_item_ids.iter().map(|s| s.as_str()).collect();
         if remove_set.contains(keep_item_id) {
-            return Err(SonoraError::InvalidInput("保留项不能同时在移除列表中".into()));
+            return Err(SonoraError::InvalidInput(
+                "保留项不能同时在移除列表中".into(),
+            ));
         }
 
         let _guard = self.playlist_write_lock.lock().await;
@@ -4267,7 +4289,11 @@ impl Database {
             })
             .collect();
 
-        let Some(keep_orig) = all_items.iter().find(|i| i.item_id == keep_item_id).cloned() else {
+        let Some(keep_orig) = all_items
+            .iter()
+            .find(|i| i.item_id == keep_item_id)
+            .cloned()
+        else {
             return Err(SonoraError::NotFound(format!(
                 "keep item not found in playlist: {keep_item_id}"
             )));
@@ -4293,13 +4319,11 @@ impl Database {
         .await
         .map_err(db_err)?;
 
-        let clip_rows = sqlx::query(
-            "SELECT cid, segments_json FROM track_clips WHERE bvid = ?1",
-        )
-        .bind(&keep_orig.bvid)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(db_err)?;
+        let clip_rows = sqlx::query("SELECT cid, segments_json FROM track_clips WHERE bvid = ?1")
+            .bind(&keep_orig.bvid)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db_err)?;
         let mut clip_by_cid: std::collections::HashMap<i64, Vec<TrackClipSegment>> =
             std::collections::HashMap::new();
         for r in clip_rows {
@@ -4336,9 +4360,7 @@ impl Database {
                 ));
             }
             if keep_orig.cid > 0 && rem.cid > 0 && keep_orig.cid != rem.cid {
-                return Err(SonoraError::InvalidInput(
-                    "不同分 P 条目禁止合并".into(),
-                ));
+                return Err(SonoraError::InvalidInput("不同分 P 条目禁止合并".into()));
             }
             if (keep_orig.cid == 0) != (rem.cid == 0) {
                 let concrete_cid = keep_orig.cid.max(rem.cid);
@@ -4526,6 +4548,10 @@ impl Database {
         Ok(out)
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Preserve the public playlist DAO contract"
+    )]
     pub async fn create_smart_playlist(
         &self,
         id: &str,
@@ -4577,6 +4603,10 @@ impl Database {
         })
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Preserve the public playlist DAO contract"
+    )]
     pub async fn update_smart_playlist(
         &self,
         id: &str,
@@ -4665,8 +4695,7 @@ impl Database {
             )));
         };
         let rules_json: String = r.get("rules_json");
-        let rule_set: SmartPlaylistRuleSet =
-            serde_json::from_str(&rules_json).unwrap_or_default();
+        let rule_set: SmartPlaylistRuleSet = serde_json::from_str(&rules_json).unwrap_or_default();
         let sort_str: String = r.get("sort_by");
         let sort_by = parse_library_sort_by(&sort_str);
         let limit_count: Option<i64> = r.get("limit_count");
@@ -5079,7 +5108,9 @@ impl Database {
         match scope {
             ClipScope::Part => {
                 if cid <= 0 {
-                    return Err(SonoraError::InvalidInput("单分 P 清理需要有效的 cid".into()));
+                    return Err(SonoraError::InvalidInput(
+                        "单分 P 清理需要有效的 cid".into(),
+                    ));
                 }
                 self.delete_track_clip(bvid, cid).await
             }
@@ -5817,7 +5848,10 @@ impl Database {
         Ok(())
     }
 
-    pub async fn list_play_history(&self, limit: i64) -> Result<Vec<PlayHistoryEntry>, SonoraError> {
+    pub async fn list_play_history(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<PlayHistoryEntry>, SonoraError> {
         let rows = sqlx::query(
             "SELECT id, bvid, cid, title, owner_name, cover_hash, played_at FROM play_history ORDER BY played_at DESC LIMIT ?1",
         )
@@ -5847,13 +5881,12 @@ impl Database {
         now: i64,
     ) -> Result<(), SonoraError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
-        let active_source: Option<String> = sqlx::query_scalar(
-            "SELECT source FROM lyrics_cache WHERE track_key = ?1",
-        )
-        .bind(track_key)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db_err)?;
+        let active_source: Option<String> =
+            sqlx::query_scalar("SELECT source FROM lyrics_cache WHERE track_key = ?1")
+                .bind(track_key)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
 
         sqlx::query("UPDATE lyrics_cache SET offset_ms = ?1, updated_at = ?2 WHERE track_key = ?3")
             .bind(offset_ms)
@@ -5996,11 +6029,9 @@ impl Database {
                 continue;
             }
             let p = Path::new(&path);
-            if p.exists() {
-                if std::fs::remove_file(p).is_err() {
-                    // File is currently locked/in-use on Windows: leave DB row consistent and skip.
-                    continue;
-                }
+            if p.exists() && std::fs::remove_file(p).is_err() {
+                // File is currently locked/in-use on Windows: leave DB row consistent and skip.
+                continue;
             }
             sqlx::query("DELETE FROM audio_cache_entries WHERE cache_key = ?1")
                 .bind(&key)
@@ -6080,13 +6111,12 @@ impl Database {
         if !protected.is_empty() {
             q.push(" WHERE cache_key NOT IN (");
             let mut args = q.separated(",");
-            for key in protected { args.push_bind(key); }
+            for key in protected {
+                args.push_bind(key);
+            }
             q.push(")");
         }
-        q.build()
-            .execute(&self.pool)
-            .await
-            .map_err(db_err)?;
+        q.build().execute(&self.pool).await.map_err(db_err)?;
         Ok(())
     }
 
@@ -6210,11 +6240,7 @@ impl Database {
         Ok(AppSettings::default())
     }
 
-    pub async fn save_settings(
-        &self,
-        settings: &AppSettings,
-        now: i64,
-    ) -> Result<(), SonoraError> {
+    pub async fn save_settings(&self, settings: &AppSettings, now: i64) -> Result<(), SonoraError> {
         let json = serde_json::to_string(settings)
             .map_err(|e| SonoraError::Database(format!("settings serialize error: {e}")))?;
         sqlx::query(
@@ -6299,14 +6325,16 @@ impl Database {
         Ok(out)
     }
 
-    pub async fn get_installed_theme(&self, id: &str) -> Result<Option<ThemeManifest>, SonoraError> {
-        let row = sqlx::query(
-            "SELECT manifest_json, source_url FROM installed_themes WHERE id = ?1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(db_err)?;
+    pub async fn get_installed_theme(
+        &self,
+        id: &str,
+    ) -> Result<Option<ThemeManifest>, SonoraError> {
+        let row =
+            sqlx::query("SELECT manifest_json, source_url FROM installed_themes WHERE id = ?1")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_err)?;
         if let Some(r) = row {
             let json: String = r.get("manifest_json");
             let source_url: Option<String> = r.get("source_url");
@@ -6444,7 +6472,9 @@ impl Database {
             .map_err(db_err)?;
         if let Some(r) = row {
             if r.get::<i64, _>("is_official") != 0 {
-                return Err(SonoraError::InvalidInput("官方社区主题源不可删除，可选择停用".into()));
+                return Err(SonoraError::InvalidInput(
+                    "官方社区主题源不可删除，可选择停用".into(),
+                ));
             }
         }
         sqlx::query("DELETE FROM theme_sources WHERE id = ?1")
@@ -6550,7 +6580,9 @@ impl Database {
                 qb.push_bind(pat.clone());
                 qb.push(" ESCAPE '\\' OR (i.tags_json != '[]' AND LOWER(i.tags_json) LIKE ");
                 qb.push_bind(pat.clone());
-                qb.push(" ESCAPE '\\') OR (i.cid > 0 AND (LOWER(COALESCE(tp.part_title, '')) LIKE ");
+                qb.push(
+                    " ESCAPE '\\') OR (i.cid > 0 AND (LOWER(COALESCE(tp.part_title, '')) LIKE ",
+                );
                 qb.push_bind(pat.clone());
                 qb.push(" ESCAPE '\\'");
                 if let Some(pnum) = p_num_exact {
@@ -6760,7 +6792,12 @@ fn parse_local_search_filters(req: &LocalLibrarySearchQuery) -> ParsedLocalSearc
         ..Default::default()
     };
 
-    if let Some(v) = req.artist.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(v) = req
+        .artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         out.artists.push(v.to_string());
     }
     if let Some(v) = req
@@ -6775,14 +6812,19 @@ fn parse_local_search_filters(req: &LocalLibrarySearchQuery) -> ParsedLocalSearc
         out.parts.push(v.to_string());
     }
     if let Some(v) = req.tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        for piece in v.split(|c| c == ',' || c == '，') {
+        for piece in v.split([',', '，']) {
             let p = piece.trim();
             if !p.is_empty() {
                 out.tags.push(p.to_string());
             }
         }
     }
-    if let Some(v) = req.album.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(v) = req
+        .album
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         out.albums.push(v.to_string());
     }
 
@@ -6838,7 +6880,9 @@ mod tests {
         let names: Vec<String> = cols.iter().map(|r| r.get("name")).collect();
         assert!(!names.iter().any(|n| n.eq_ignore_ascii_case("sessdata")));
         assert!(!names.iter().any(|n| n.eq_ignore_ascii_case("bili_jct")));
-        assert!(!names.iter().any(|n| n.eq_ignore_ascii_case("refresh_token")));
+        assert!(!names
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case("refresh_token")));
 
         let tables = sqlx::query("SELECT name FROM sqlite_master WHERE type = 'table'")
             .fetch_all(db.pool())
@@ -6955,8 +6999,10 @@ mod tests {
         assert!(db.get_folder_tracks(999).await.unwrap().is_empty());
 
         // Settings roundtrip
-        let mut s = AppSettings::default();
-        s.crossfade_secs = 4.5;
+        let s = AppSettings {
+            crossfade_secs: 4.5,
+            ..AppSettings::default()
+        };
         db.save_settings(&s, 1000).await.unwrap();
         let loaded = db.get_settings().await.unwrap();
         assert!((loaded.crossfade_secs - 4.5).abs() < f32::EPSILON);
@@ -7012,11 +7058,15 @@ mod tests {
         assert_eq!(after[1].track.bvid, "BV1A");
 
         // Batch upsert + rename + remove item with position compaction
-        db.upsert_tracks_batch(&[track.clone()]).await.unwrap();
+        db.upsert_tracks_batch(std::slice::from_ref(&track))
+            .await
+            .unwrap();
         db.rename_local_playlist(&pl.id, "Renamed Mix", 1010)
             .await
             .unwrap();
-        db.remove_local_playlist_item(&pl.id, 0, 1011).await.unwrap();
+        db.remove_local_playlist_item(&pl.id, 0, 1011)
+            .await
+            .unwrap();
         let after_rm = db.get_local_playlist_items(&pl.id).await.unwrap();
         assert_eq!(after_rm.len(), 1);
         assert_eq!(after_rm[0].position, 0);
@@ -7094,8 +7144,14 @@ mod tests {
                 "BV1CLIP001",
                 0,
                 &[
-                    TrackClipSegment { start_ms: 45_000, end_ms: 120_000 },
-                    TrackClipSegment { start_ms: 12_000, end_ms: 30_000 },
+                    TrackClipSegment {
+                        start_ms: 45_000,
+                        end_ms: 120_000,
+                    },
+                    TrackClipSegment {
+                        start_ms: 12_000,
+                        end_ms: 30_000,
+                    },
                 ],
                 200,
             )
@@ -7112,7 +7168,10 @@ mod tests {
         db.save_track_clip(
             "BV1CLIP001",
             999,
-            &[TrackClipSegment { start_ms: 5_000, end_ms: 50_000 }],
+            &[TrackClipSegment {
+                start_ms: 5_000,
+                end_ms: 50_000,
+            }],
             250,
         )
         .await
@@ -7129,7 +7188,11 @@ mod tests {
             .await
             .unwrap();
         assert!(db.get_track_clip("BV1CLIP001", 0).await.unwrap().is_none());
-        assert!(db.get_track_clip("BV1CLIP001", 999).await.unwrap().is_some());
+        assert!(db
+            .get_track_clip("BV1CLIP001", 999)
+            .await
+            .unwrap()
+            .is_some());
 
         // Explicit AllVideo deletes every scope for that BV.
         db.delete_track_clip_scoped("BV1CLIP001", 0, ClipScope::AllVideo)
@@ -7147,7 +7210,10 @@ mod tests {
         db.save_track_clip_clamped(
             bvid,
             101,
-            &[TrackClipSegment { start_ms: 10_000, end_ms: 50_000 }],
+            &[TrackClipSegment {
+                start_ms: 10_000,
+                end_ms: 50_000,
+            }],
             Some(120_000),
             100,
         )
@@ -7156,7 +7222,10 @@ mod tests {
         db.save_track_clip_clamped(
             bvid,
             102,
-            &[TrackClipSegment { start_ms: 20_000, end_ms: 180_000 }],
+            &[TrackClipSegment {
+                start_ms: 20_000,
+                end_ms: 180_000,
+            }],
             Some(90_000), // clamped to 90_000
             110,
         )
@@ -7165,7 +7234,10 @@ mod tests {
         db.save_track_clip_clamped(
             bvid,
             0,
-            &[TrackClipSegment { start_ms: 5_000, end_ms: 40_000 }],
+            &[TrackClipSegment {
+                start_ms: 5_000,
+                end_ms: 40_000,
+            }],
             Some(120_000),
             120,
         )
@@ -7174,14 +7246,23 @@ mod tests {
 
         // P2 was clamped to duration 90_000.
         let p2 = db.get_track_clip(bvid, 102).await.unwrap().unwrap();
-        assert_eq!(p2.segments, vec![TrackClipSegment { start_ms: 20_000, end_ms: 90_000 }]);
+        assert_eq!(
+            p2.segments,
+            vec![TrackClipSegment {
+                start_ms: 20_000,
+                end_ms: 90_000
+            }]
+        );
 
         // Invalid save (segment < 500ms) returns Err AND preserves existing P1 data!
         let invalid_res = db
             .save_track_clip_clamped(
                 bvid,
                 101,
-                &[TrackClipSegment { start_ms: 1_000, end_ms: 1_200 }],
+                &[TrackClipSegment {
+                    start_ms: 1_000,
+                    end_ms: 1_200,
+                }],
                 Some(120_000),
                 130,
             )
@@ -7190,7 +7271,10 @@ mod tests {
         let p1_after_invalid = db.get_track_clip(bvid, 101).await.unwrap().unwrap();
         assert_eq!(
             p1_after_invalid.segments,
-            vec![TrackClipSegment { start_ms: 10_000, end_ms: 50_000 }]
+            vec![TrackClipSegment {
+                start_ms: 10_000,
+                end_ms: 50_000
+            }]
         );
 
         // Clearing P1 does NOT affect P2 or Default; P1 now falls back to Default for playback,
@@ -7201,7 +7285,10 @@ mod tests {
         assert!(db.get_track_clip_exact(bvid, 101).await.unwrap().is_none());
         let p1_fallback = db.get_track_clip(bvid, 101).await.unwrap().unwrap();
         assert_eq!(p1_fallback.cid, 0);
-        assert_eq!(db.get_track_clip(bvid, 102).await.unwrap().unwrap().cid, 102);
+        assert_eq!(
+            db.get_track_clip(bvid, 102).await.unwrap().unwrap().cid,
+            102
+        );
 
         // Clearing Default does NOT affect P2, and querying cid=0 MUST NOT read P2!
         db.delete_track_clip_scoped(bvid, 0, ClipScope::Default)
@@ -7209,7 +7296,10 @@ mod tests {
             .unwrap();
         assert!(db.get_track_clip(bvid, 0).await.unwrap().is_none());
         assert!(db.get_track_clip(bvid, 101).await.unwrap().is_none());
-        assert_eq!(db.get_track_clip(bvid, 102).await.unwrap().unwrap().cid, 102);
+        assert_eq!(
+            db.get_track_clip(bvid, 102).await.unwrap().unwrap().cid,
+            102
+        );
 
         // AllVideo clears remaining P2.
         db.delete_track_clip_scoped(bvid, 0, ClipScope::AllVideo)
@@ -7231,7 +7321,10 @@ mod tests {
         assert!(sources[0].enabled);
 
         // Cannot delete official source, can toggle it
-        assert!(db.delete_theme_source(OFFICIAL_THEME_SOURCE_ID).await.is_err());
+        assert!(db
+            .delete_theme_source(OFFICIAL_THEME_SOURCE_ID)
+            .await
+            .is_err());
         db.set_theme_source_enabled(OFFICIAL_THEME_SOURCE_ID, false, 210)
             .await
             .unwrap();
@@ -7260,13 +7353,21 @@ mod tests {
         custom.source_url = Some("https://example.com/studio.sonora-theme.json".into());
         db.upsert_installed_theme(&custom, 300).await.unwrap();
 
-        let got = db.get_installed_theme("my-studio-theme").await.unwrap().unwrap();
+        let got = db
+            .get_installed_theme("my-studio-theme")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(got.name, "Studio Test");
         assert!(!got.is_builtin);
         assert_eq!(db.list_installed_themes().await.unwrap().len(), 1);
 
         db.delete_installed_theme("my-studio-theme").await.unwrap();
-        assert!(db.get_installed_theme("my-studio-theme").await.unwrap().is_none());
+        assert!(db
+            .get_installed_theme("my-studio-theme")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -7328,8 +7429,10 @@ mod tests {
             AudioQualityPref::HighAac,
             AudioQualityPref::DataSaver,
         ] {
-            let mut s = AppSettings::default();
-            s.quality_pref = pref;
+            let s = AppSettings {
+                quality_pref: pref,
+                ..AppSettings::default()
+            };
             db.save_settings(&s, 1000).await.unwrap();
             let loaded = db.get_settings().await.unwrap();
             assert_eq!(loaded.quality_pref, pref);
@@ -7348,7 +7451,10 @@ mod tests {
         .unwrap();
 
         let loaded = db.get_settings().await.unwrap();
-        assert_eq!(loaded.quality_pref, AudioQualityPref::LosslessOnlyFallbackHQ);
+        assert_eq!(
+            loaded.quality_pref,
+            AudioQualityPref::LosslessOnlyFallbackHQ
+        );
 
         // Re-saving persists the canonical wire value.
         db.save_settings(&loaded, 2001).await.unwrap();
@@ -7502,7 +7608,10 @@ mod tests {
     #[tokio::test]
     async fn p07_concurrent_appends_atomic_import_rollback_and_5000_batch_remove() {
         let db = Database::open_in_memory().await.unwrap();
-        let pl = db.create_local_playlist("pl-p07", "Concurrent", "", 100).await.unwrap();
+        let pl = db
+            .create_local_playlist("pl-p07", "Concurrent", "", 100)
+            .await
+            .unwrap();
 
         // 1. Two concurrent appends with identical client positions MUST NOT overwrite each other!
         let batch_a = vec![
@@ -7629,18 +7738,28 @@ mod tests {
                 Some(&pl.id),
                 None,
                 None,
-                &[mk_import("BV1IMP1", 10), mk_import("BV1IMP1", 10), mk_import("BV1IMP2", 20)],
+                &[
+                    mk_import("BV1IMP1", 10),
+                    mk_import("BV1IMP1", 10),
+                    mk_import("BV1IMP2", 20),
+                ],
                 true,
                 210,
             )
             .await
             .unwrap();
         assert_eq!(imported_pl.item_count, 6); // 4 existing + 2 deduplicated
-        let def_items = db.get_local_playlist_items(DEFAULT_LIBRARY_ID).await.unwrap();
+        let def_items = db
+            .get_local_playlist_items(DEFAULT_LIBRARY_ID)
+            .await
+            .unwrap();
         assert_eq!(def_items.len(), 2);
 
         // 4. 5,000-track playlist: batch remove 500 scattered items in ONE single repack + undo restore!
-        let big_pl = db.create_local_playlist("pl-5000", "Big5000", "", 300).await.unwrap();
+        let big_pl = db
+            .create_local_playlist("pl-5000", "Big5000", "", 300)
+            .await
+            .unwrap();
         let big_items: Vec<LocalPlaylistItem> = (0..5000i64)
             .map(|i| LocalPlaylistItem {
                 item_id: String::new(),
@@ -7704,11 +7823,13 @@ mod tests {
             "volume": 0.85,
             "eq": {"enabled": false, "preamp_db": 0.0, "bands": []}
         }"#;
-        sqlx::query("INSERT INTO app_settings (key, value_json, updated_at) VALUES ('app_settings', ?1, 1)")
-            .bind(legacy_json)
-            .execute(db.pool())
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO app_settings (key, value_json, updated_at) VALUES ('app_settings', ?1, 1)",
+        )
+        .bind(legacy_json)
+        .execute(db.pool())
+        .await
+        .unwrap();
         let loaded_legacy = db.get_settings().await.unwrap();
         assert!(!loaded_legacy.skip_on_error);
 
@@ -7766,7 +7887,11 @@ mod tests {
         db.upsert_track_loudness(&info1).await.unwrap();
         db.upsert_track_loudness(&info2).await.unwrap();
 
-        let got = db.get_track_loudness("BV1ALBUM:101").await.unwrap().unwrap();
+        let got = db
+            .get_track_loudness("BV1ALBUM:101")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(got.integrated_lufs, Some(-18.5));
         assert_eq!(got.album_key, "BV1ALBUM");
 
@@ -7774,6 +7899,84 @@ mod tests {
         assert_eq!(album.len(), 2);
         assert_eq!(album[0].track_key, "BV1ALBUM:101");
         assert_eq!(album[1].track_key, "BV1ALBUM:102");
+    }
+
+    #[tokio::test]
+    async fn r04_disabled_update_and_v5_restore() {
+        let dir = std::env::temp_dir().join(format!(
+            "sonora_v5_{}_{}",
+            std::process::id(),
+            now_unix_millis()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sonora.db");
+        let db = Database::open(&path).await.unwrap();
+        let prefs = UpdatePreferences {
+            enabled: false,
+            ..Default::default()
+        };
+        db.save_update_preferences(&prefs, 1234).await.unwrap();
+        db.ensure_default_library(1234).await.unwrap();
+        for sql in [
+            "DROP TABLE offline_links",
+            "DROP TABLE local_media",
+            "DROP TABLE listening",
+            "DROP TABLE replacement_undo",
+            "DELETE FROM schema_migrations WHERE version>5",
+            "PRAGMA user_version=5",
+        ] {
+            sqlx::query(sql).execute(&db.pool).await.unwrap();
+        }
+        db.close().await;
+        let upgrade = Database::open(&path).await.unwrap();
+        assert_eq!(
+            upgrade.schema_version().await.unwrap(),
+            CURRENT_SCHEMA_VERSION
+        );
+        assert_eq!(
+            upgrade.get_update_preferences().await.unwrap(),
+            UpdatePrefsLoad::Present(prefs.clone())
+        );
+        upgrade.close().await;
+        let backup = std::fs::read_dir(dir.join("backups"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.to_string_lossy().contains("v5_to_v"))
+            .unwrap();
+        Database::restore_from_backup(&path, &backup).await.unwrap();
+        let restored = SqlitePoolOptions::new()
+            .connect_with(SqliteConnectOptions::new().filename(&path).read_only(true))
+            .await
+            .unwrap();
+        let ver: i64 = sqlx::query_scalar("SELECT MAX(version) FROM schema_migrations")
+            .fetch_one(&restored)
+            .await
+            .unwrap();
+        assert_eq!(ver, 5);
+        restored.close().await;
+        let reopen = Database::open(&path).await.unwrap();
+        assert_eq!(
+            reopen.get_update_preferences().await.unwrap(),
+            UpdatePrefsLoad::Present(prefs)
+        );
+        assert_eq!(reopen.list_local_playlists().await.unwrap().len(), 1);
+        reopen.close().await;
+        // sqlx's worker can briefly retain the WAL handle after pool shutdown on Windows.
+        for attempt in 0..20 {
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => return,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                Err(e)
+                    if cfg!(windows)
+                        && attempt < 19
+                        && matches!(e.raw_os_error(), Some(5 | 32 | 145)) =>
+                {
+                    tokio::time::sleep(Duration::from_millis(50)).await
+                }
+                Err(e) => panic!("test cleanup failed: {e}"),
+            }
+        }
     }
 
     #[tokio::test]
@@ -7835,7 +8038,10 @@ mod tests {
                 .unwrap();
 
             // Disable automatic checkpoint so WAL contains active frames before upgrade backup.
-            sqlx::query("PRAGMA wal_autocheckpoint = 0").execute(&pool).await.unwrap();
+            sqlx::query("PRAGMA wal_autocheckpoint = 0")
+                .execute(&pool)
+                .await
+                .unwrap();
             sqlx::query("INSERT INTO local_playlist_items VALUES ('default_library', 'BV1LEG00001', 0, 'WAL Only Entry', 2, 103)")
                 .execute(&pool)
                 .await
@@ -7864,7 +8070,11 @@ mod tests {
         {
             let bak_pool = SqlitePoolOptions::new()
                 .max_connections(1)
-                .connect_with(SqliteConnectOptions::new().filename(&backups[0]).read_only(true))
+                .connect_with(
+                    SqliteConnectOptions::new()
+                        .filename(&backups[0])
+                        .read_only(true),
+                )
                 .await
                 .unwrap();
             let bak_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM local_playlist_items")
@@ -7884,7 +8094,11 @@ mod tests {
         {
             let check_pool = SqlitePoolOptions::new()
                 .max_connections(1)
-                .connect_with(SqliteConnectOptions::new().filename(&db_path).read_only(true))
+                .connect_with(
+                    SqliteConnectOptions::new()
+                        .filename(&db_path)
+                        .read_only(true),
+                )
                 .await
                 .unwrap();
             let ver: i64 = sqlx::query_scalar("PRAGMA user_version")
@@ -7914,7 +8128,11 @@ mod tests {
         {
             let restored_pool = SqlitePoolOptions::new()
                 .max_connections(1)
-                .connect_with(SqliteConnectOptions::new().filename(&db_path).read_only(true))
+                .connect_with(
+                    SqliteConnectOptions::new()
+                        .filename(&db_path)
+                        .read_only(true),
+                )
                 .await
                 .unwrap();
             let ver: i64 = sqlx::query_scalar("PRAGMA user_version")
@@ -7936,7 +8154,10 @@ mod tests {
         assert_eq!(migs[3].version, 4);
         db.check_foreign_keys().await.unwrap();
 
-        let items = db.get_local_playlist_items(DEFAULT_LIBRARY_ID).await.unwrap();
+        let items = db
+            .get_local_playlist_items(DEFAULT_LIBRARY_ID)
+            .await
+            .unwrap();
         assert_eq!(items.len(), 3);
         let original_ids: Vec<String> = items.iter().map(|i| i.item_id.clone()).collect();
         for id in &original_ids {
@@ -7995,22 +8216,24 @@ mod tests {
         assert_eq!(added_virtual, 2);
 
         // Reorder and batch remove by stable ID preserve surviving stable IDs!
-        let before_reorder = db.get_local_playlist_items(DEFAULT_LIBRARY_ID).await.unwrap();
+        let before_reorder = db
+            .get_local_playlist_items(DEFAULT_LIBRARY_ID)
+            .await
+            .unwrap();
         assert_eq!(before_reorder.len(), 5);
         db.reorder_local_playlist_items(DEFAULT_LIBRARY_ID, &[2, 0, 1, 3, 4])
             .await
             .unwrap();
-        let after_reorder = db.get_local_playlist_items(DEFAULT_LIBRARY_ID).await.unwrap();
+        let after_reorder = db
+            .get_local_playlist_items(DEFAULT_LIBRARY_ID)
+            .await
+            .unwrap();
         assert_eq!(after_reorder[0].item_id, original_ids[2]);
         assert_eq!(after_reorder[1].item_id, original_ids[0]);
         assert_eq!(after_reorder[2].item_id, original_ids[1]);
 
         let removed = db
-            .remove_local_playlist_items_by_ids(
-                DEFAULT_LIBRARY_ID,
-                &[original_ids[1].clone()],
-                400,
-            )
+            .remove_local_playlist_items_by_ids(DEFAULT_LIBRARY_ID, &[original_ids[1].clone()], 400)
             .await
             .unwrap();
         assert_eq!(removed.len(), 1);
@@ -8056,9 +8279,16 @@ mod tests {
             .filter(|e| e.path().to_string_lossy().ends_with(".bak.sqlite"))
             .count();
         assert_eq!(backup_count_before_restart, backup_count_after_restart);
-        let items_after_restart = db2.get_local_playlist_items(DEFAULT_LIBRARY_ID).await.unwrap();
-        assert!(items_after_restart.iter().any(|i| i.item_id == original_ids[0]));
-        assert!(items_after_restart.iter().any(|i| i.item_id == original_ids[1]));
+        let items_after_restart = db2
+            .get_local_playlist_items(DEFAULT_LIBRARY_ID)
+            .await
+            .unwrap();
+        assert!(items_after_restart
+            .iter()
+            .any(|i| i.item_id == original_ids[0]));
+        assert!(items_after_restart
+            .iter()
+            .any(|i| i.item_id == original_ids[1]));
 
         // 6. Verify `check_foreign_keys` detects broken FK integrity.
         let mut raw_conn = db2.pool().acquire().await.unwrap();
@@ -8243,9 +8473,16 @@ mod tests {
 
         // Record play counts: BV1L03GAMMA:302 = 5, BV1L03ALPHA:102 = 2, BV1L03BETA0:0 = 1.
         for i in 0..5 {
-            db.add_play_history("BV1L03GAMMA", 302, "Brave Shine", "MidChannel", None, 4000 + i)
-                .await
-                .unwrap();
+            db.add_play_history(
+                "BV1L03GAMMA",
+                302,
+                "Brave Shine",
+                "MidChannel",
+                None,
+                4000 + i,
+            )
+            .await
+            .unwrap();
         }
         for i in 0..2 {
             db.add_play_history("BV1L03ALPHA", 102, "夜曲", "AlphaMusic", None, 4100 + i)
@@ -8294,7 +8531,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            by_added.items.iter().map(|h| h.track.bvid.as_str()).collect::<Vec<_>>(),
+            by_added
+                .items
+                .iter()
+                .map(|h| h.track.bvid.as_str())
+                .collect::<Vec<_>>(),
             vec!["BV1L03BETA0", "BV1L03ALPHA", "BV1L03GAMMA"]
         );
 
@@ -8306,7 +8547,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            by_plays.items.iter().map(|h| h.track.bvid.as_str()).collect::<Vec<_>>(),
+            by_plays
+                .items
+                .iter()
+                .map(|h| h.track.bvid.as_str())
+                .collect::<Vec<_>>(),
             vec!["BV1L03GAMMA", "BV1L03ALPHA", "BV1L03BETA0"]
         );
 
@@ -8318,7 +8563,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            by_owner.items.iter().map(|h| h.track.owner_name.as_str()).collect::<Vec<_>>(),
+            by_owner
+                .items
+                .iter()
+                .map(|h| h.track.owner_name.as_str())
+                .collect::<Vec<_>>(),
             vec!["AlphaMusic", "MidChannel", "ZetaPiano"]
         );
 
@@ -8329,7 +8578,9 @@ mod tests {
             .unwrap();
         let mut tx = db.pool().begin().await.unwrap();
         let import_start = std::time::Instant::now();
-        let genres = ["ACG", "Rock", "Jazz", "Piano", "OST", "Live", "Vocaloid", "Synth"];
+        let genres = [
+            "ACG", "Rock", "Jazz", "Piano", "OST", "Live", "Vocaloid", "Synth",
+        ];
         let albums = ["Album-A", "Album-B", "Album-C", "Album-D", "Midnight-OST"];
         for i in 0..10_000i64 {
             let bvid = format!("BV1BNCH{i:05}");
@@ -8529,7 +8780,11 @@ mod tests {
         db.replace_fav_folders(101, &folders_a).await.unwrap();
         assert_eq!(db.list_fav_folders_for_account(101).await.unwrap().len(), 2);
         assert_eq!(
-            db.get_default_fav_folder(101).await.unwrap().unwrap().media_id,
+            db.get_default_fav_folder(101)
+                .await
+                .unwrap()
+                .unwrap()
+                .media_id,
             1001
         );
 
@@ -8551,7 +8806,11 @@ mod tests {
         db.replace_fav_folders(202, &folders_b).await.unwrap();
         db.clear_remote_state_for_other_accounts(202).await.unwrap();
 
-        assert!(db.list_fav_folders_for_account(101).await.unwrap().is_empty());
+        assert!(db
+            .list_fav_folders_for_account(101)
+            .await
+            .unwrap()
+            .is_empty());
         let all_remaining = db.list_fav_folders().await.unwrap();
         assert_eq!(all_remaining.len(), 1);
         assert_eq!(all_remaining[0].media_id, 2001);
@@ -8577,9 +8836,13 @@ mod tests {
         db.upsert_track(&make_track("BV1KEEP00001", "Old Remote Title", false))
             .await
             .unwrap();
-        db.upsert_track(&make_track("BV1DROP00002", "Will Be Removed Remotely", false))
-            .await
-            .unwrap();
+        db.upsert_track(&make_track(
+            "BV1DROP00002",
+            "Will Be Removed Remotely",
+            false,
+        ))
+        .await
+        .unwrap();
         db.append_local_playlist_items_tx(
             &pl.id,
             &[
@@ -8732,13 +8995,23 @@ mod tests {
         let final_items = db.get_local_playlist_items(&pl.id).await.unwrap();
         assert_eq!(final_items.len(), 2);
         assert_eq!(final_items[0].item_id, "pli_keep_stable");
-        assert_eq!(final_items[0].custom_title.as_deref(), Some("My Custom Title"));
-        assert_eq!(final_items[0].custom_artist.as_deref(), Some("My Custom Artist"));
+        assert_eq!(
+            final_items[0].custom_title.as_deref(),
+            Some("My Custom Title")
+        );
+        assert_eq!(
+            final_items[0].custom_artist.as_deref(),
+            Some("My Custom Artist")
+        );
         assert_eq!(final_items[0].custom_album.as_deref(), Some("My Album"));
         assert_eq!(final_items[0].tags, vec!["OST".to_string()]);
         assert_eq!(final_items[1].track.bvid, "BV1NEW000003");
         // Checkpoint cleared after completed commit.
-        assert!(db.get_fav_sync_checkpoint(202, 2001).await.unwrap().is_none());
+        assert!(db
+            .get_fav_sync_checkpoint(202, 2001)
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -8889,21 +9162,31 @@ mod tests {
         assert_eq!(res.migrated_lyrics_revisions, 2);
 
         // Verify both playlist rows kept stable IDs & custom fields while pointing to new BV/cid.
-        let def_items = db.get_local_playlist_items(DEFAULT_LIBRARY_ID).await.unwrap();
+        let def_items = db
+            .get_local_playlist_items(DEFAULT_LIBRARY_ID)
+            .await
+            .unwrap();
         assert_eq!(def_items[0].item_id, "pli_def_old");
         assert_eq!(def_items[0].track.bvid, "BV1ALIVE0002");
         assert_eq!(def_items[0].cid, 222);
         assert_eq!(def_items[0].custom_title.as_deref(), Some("珍藏现场版"));
         assert_eq!(def_items[0].custom_artist.as_deref(), Some("歌手甲"));
         assert_eq!(def_items[0].custom_album.as_deref(), Some("巡演 2025"));
-        assert_eq!(def_items[0].tags, vec!["Live".to_string(), "经典".to_string()]);
+        assert_eq!(
+            def_items[0].tags,
+            vec!["Live".to_string(), "经典".to_string()]
+        );
         assert!(!def_items[0].track.is_invalid);
 
         // Verify local favorite migrated.
         assert!(db.is_local_favorited("BV1ALIVE0002").await.unwrap());
 
         // Verify migrated clip was clamped to [10s..120s].
-        let migrated_clip = db.get_track_clip_exact("BV1ALIVE0002", 222).await.unwrap().unwrap();
+        let migrated_clip = db
+            .get_track_clip_exact("BV1ALIVE0002", 222)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             migrated_clip.segments,
             vec![TrackClipSegment {
@@ -8925,10 +9208,25 @@ mod tests {
         assert_eq!(migrated_draft.offset_ms, 500);
         let migrated_revs = db.list_lyrics_revisions("BV1ALIVE0002:222").await.unwrap();
         assert_eq!(migrated_revs.len(), 2);
-        assert_eq!(db.undo_replacement().await.unwrap(),2);
-        assert_eq!(db.get_local_playlist_items(DEFAULT_LIBRARY_ID).await.unwrap()[0].track.bvid,old_track.bvid);
-        assert!(db.get_track_clip_exact("BV1ALIVE0002",222).await.unwrap().is_none());
-        assert!(db.get_user_lyrics_draft("BV1ALIVE0002:222").await.unwrap().is_none());
+        assert_eq!(db.undo_replacement().await.unwrap(), 2);
+        assert_eq!(
+            db.get_local_playlist_items(DEFAULT_LIBRARY_ID)
+                .await
+                .unwrap()[0]
+                .track
+                .bvid,
+            old_track.bvid
+        );
+        assert!(db
+            .get_track_clip_exact("BV1ALIVE0002", 222)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(db
+            .get_user_lyrics_draft("BV1ALIVE0002:222")
+            .await
+            .unwrap()
+            .is_none());
         assert!(db.undo_replacement().await.is_err());
     }
 
@@ -8958,7 +9256,9 @@ mod tests {
             item("segment", 11, Some("solo".into())),
             item("default", 0, None),
         ];
-        db.append_local_playlist_items_tx(pid, &rows, false, 2).await.unwrap();
+        db.append_local_playlist_items_tx(pid, &rows, false, 2)
+            .await
+            .unwrap();
         let patch = PlaylistItemMetadataPatch {
             custom_title: Some("  Track  ".into()),
             custom_artist: Some("Artist".into()),
@@ -8966,41 +9266,77 @@ mod tests {
             custom_cover_hash: Some("c_abc".into()),
             tags: vec!["Mix".into(), "mix".into()],
         };
-        let edited = db.update_local_playlist_item_full_metadata("copy", &patch, 3).await.unwrap();
+        let edited = db
+            .update_local_playlist_item_full_metadata("copy", &patch, 3)
+            .await
+            .unwrap();
         assert_eq!(edited.tags, ["Mix"]);
         assert_eq!(edited.custom_title.as_deref(), Some("Track"));
         db.batch_update_playlist_item_tags(
-            &["copy".into(), "part".into()], &["Night".into()], &["mix".into()], 4,
-        ).await.unwrap();
+            &["copy".into(), "part".into()],
+            &["Night".into()],
+            &["mix".into()],
+            4,
+        )
+        .await
+        .unwrap();
         let rules = SmartPlaylistRuleSet {
             match_mode: SmartPlaylistMatchMode::All,
             rules: vec![SmartPlaylistRule {
-                field: SmartRuleField::Tag, op: SmartRuleOp::Equals, value: "night".into(),
+                field: SmartRuleField::Tag,
+                op: SmartRuleOp::Equals,
+                value: "night".into(),
             }],
         };
-        let list = db.create_smart_playlist(
-            "night", "Night", "", &rules, LocalLibrarySortBy::AddedAtDesc, None, 5,
-        ).await.unwrap();
+        let list = db
+            .create_smart_playlist(
+                "night",
+                "Night",
+                "",
+                &rules,
+                LocalLibrarySortBy::AddedAtDesc,
+                None,
+                5,
+            )
+            .await
+            .unwrap();
         assert_eq!(list.matched_count, 2);
         let groups = db.detect_duplicate_playlist_items(Some(pid)).await.unwrap();
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].items.len(), 2);
         for other in ["part", "segment", "default"] {
-            assert!(db.merge_duplicate_playlist_items(
-                pid, "keep", &["copy".into(), other.into()], true, 6,
-            ).await.is_err());
+            assert!(db
+                .merge_duplicate_playlist_items(
+                    pid,
+                    "keep",
+                    &["copy".into(), other.into()],
+                    true,
+                    6,
+                )
+                .await
+                .is_err());
         }
         assert_eq!(db.get_local_playlist_items(pid).await.unwrap().len(), 5);
-        let merged = db.merge_duplicate_playlist_items(pid, "keep", &["copy".into()], true, 7)
-            .await.unwrap();
+        let merged = db
+            .merge_duplicate_playlist_items(pid, "keep", &["copy".into()], true, 7)
+            .await
+            .unwrap();
         assert_eq!(merged.kept_item.custom_artist, patch.custom_artist);
         assert_eq!(merged.kept_item.custom_album, patch.custom_album);
         assert_eq!(merged.kept_item.custom_cover_hash, patch.custom_cover_hash);
         assert_eq!(merged.kept_item.tags, ["Night"]);
-        let removed = db.remove_local_playlist_items_by_ids(pid, &["keep".into(), "part".into()], 8)
-            .await.unwrap();
-        assert!(db.get_smart_playlist_items("night").await.unwrap().is_empty());
-        db.restore_local_playlist_items(pid, &removed, 9).await.unwrap();
+        let removed = db
+            .remove_local_playlist_items_by_ids(pid, &["keep".into(), "part".into()], 8)
+            .await
+            .unwrap();
+        assert!(db
+            .get_smart_playlist_items("night")
+            .await
+            .unwrap()
+            .is_empty());
+        db.restore_local_playlist_items(pid, &removed, 9)
+            .await
+            .unwrap();
         let restored = db.get_local_playlist_items(pid).await.unwrap();
         assert_eq!(restored[0].item_id, "keep");
         assert_eq!(restored[0].custom_cover_hash, patch.custom_cover_hash);
@@ -9009,26 +9345,69 @@ mod tests {
 
         let bvid = "BV1TEST12345";
         db.upsert_track(&Track {
-            bvid: bvid.into(), aid: 1, title: "Source".into(),
-            owner_mid: 2, owner_name: "Original".into(), cover_url: String::new(),
-            cover_hash: None, duration_sec: 120, page_count: 2,
-            is_invalid: false, palette: None, updated_at: 10,
-        }).await.unwrap();
+            bvid: bvid.into(),
+            aid: 1,
+            title: "Source".into(),
+            owner_mid: 2,
+            owner_name: "Original".into(),
+            cover_url: String::new(),
+            cover_hash: None,
+            duration_sec: 120,
+            page_count: 2,
+            is_invalid: false,
+            palette: None,
+            updated_at: 10,
+        })
+        .await
+        .unwrap();
         let part = |page_num, cid| TrackPart {
-            bvid: bvid.into(), cid, page_num, part_title: "Part".into(), duration_sec: 60,
+            bvid: bvid.into(),
+            cid,
+            page_num,
+            part_title: "Part".into(),
+            duration_sec: 60,
         };
         // A partial parts cache containing only P2 cannot establish the default part.
         db.replace_track_parts(bvid, &[part(2, 22)]).await.unwrap();
-        assert!(db.detect_duplicate_playlist_items(Some(pid)).await.unwrap().is_empty());
-        assert!(db.merge_duplicate_playlist_items(pid, "part", &["default".into()], true, 11)
-            .await.is_err());
-        db.replace_track_parts(bvid, &[part(1, 11), part(2, 22)]).await.unwrap();
-        assert_eq!(db.detect_duplicate_playlist_items(Some(pid)).await.unwrap().len(), 1);
-        db.save_track_clip(bvid, 11, &[TrackClipSegment { start_ms: 1000, end_ms: 8000 }], 12)
-            .await.unwrap();
-        assert!(db.detect_duplicate_playlist_items(Some(pid)).await.unwrap().is_empty());
-        assert!(db.merge_duplicate_playlist_items(pid, "keep", &["default".into()], true, 13)
-            .await.is_err());
+        assert!(db
+            .detect_duplicate_playlist_items(Some(pid))
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(db
+            .merge_duplicate_playlist_items(pid, "part", &["default".into()], true, 11)
+            .await
+            .is_err());
+        db.replace_track_parts(bvid, &[part(1, 11), part(2, 22)])
+            .await
+            .unwrap();
+        assert_eq!(
+            db.detect_duplicate_playlist_items(Some(pid))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        db.save_track_clip(
+            bvid,
+            11,
+            &[TrackClipSegment {
+                start_ms: 1000,
+                end_ms: 8000,
+            }],
+            12,
+        )
+        .await
+        .unwrap();
+        assert!(db
+            .detect_duplicate_playlist_items(Some(pid))
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(db
+            .merge_duplicate_playlist_items(pid, "keep", &["default".into()], true, 13)
+            .await
+            .is_err());
         assert_eq!(db.get_local_playlist_items(pid).await.unwrap().len(), 4);
     }
 
@@ -9083,9 +9462,20 @@ mod tests {
         {
             let db = Database::open(&db_path).await.unwrap();
             db.save_playback_session(&session, 2000).await.unwrap();
-            db.checkpoint_position("BV1SESS0002", 202, 80_000, 2001).await.unwrap();
-            assert_eq!(db.get_playback_session().await.unwrap().unwrap().position_ms, 42_500);
-            db.checkpoint_position("BV1SESS0001", session.items[0].cid, 45_000, 2002).await.unwrap();
+            db.checkpoint_position("BV1SESS0002", 202, 80_000, 2001)
+                .await
+                .unwrap();
+            assert_eq!(
+                db.get_playback_session()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .position_ms,
+                42_500
+            );
+            db.checkpoint_position("BV1SESS0001", session.items[0].cid, 45_000, 2002)
+                .await
+                .unwrap();
             db.close().await;
         }
 
@@ -9094,14 +9484,24 @@ mod tests {
             let loaded = db.get_playback_session().await.unwrap().unwrap();
             assert_eq!(loaded.items.len(), 2);
             assert_eq!(loaded.items[0].bvid, "BV1SESS0001");
-            assert_eq!(loaded.items[0].clip_segments, session.items[0].clip_segments);
+            assert_eq!(
+                loaded.items[0].clip_segments,
+                session.items[0].clip_segments
+            );
             assert_eq!(loaded.play_order, vec![1, 0]);
             assert_eq!(loaded.cursor, Some(1));
             assert_eq!(loaded.current_index, Some(0));
             assert_eq!(loaded.mode, sonora_shared::PlayMode::Shuffle);
             assert_eq!(loaded.position_ms, 45_000);
             db.save_playback_session(&session, 2003).await.unwrap();
-            assert_eq!(db.get_playback_session().await.unwrap().unwrap().position_ms, 42_500);
+            assert_eq!(
+                db.get_playback_session()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .position_ms,
+                42_500
+            );
             assert_eq!(loaded.duration_ms, 200_000);
             db.close().await;
         }
