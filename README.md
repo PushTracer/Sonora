@@ -10,6 +10,7 @@
 <p>流式解码 · 时间码片段截取 · 景深歌词舞台 · 可扩展主题插件生态</p>
 
 <p>
+  <a href="https://github.com/PushTracer/Sonora/releases/latest"><img src="https://img.shields.io/github/v/release/PushTracer/Sonora?style=flat-square&label=Release&color=6c8bff" alt="Release" /></a>
   <a href="https://github.com/PushTracer/Sonora/actions"><img src="https://img.shields.io/github/actions/workflow/status/PushTracer/Sonora/ci.yml?style=flat-square&label=CI&color=10b981" alt="CI" /></a>
   <img src="https://img.shields.io/badge/Rust-2021-6c8bff?style=flat-square&logo=rust&logoColor=white" alt="Rust" />
   <img src="https://img.shields.io/badge/Tauri-v2-38bdf8?style=flat-square&logo=tauri&logoColor=white" alt="Tauri v2" />
@@ -55,10 +56,6 @@
 
 <p align="center">
   <img src="docs/assets/themes-gallery.png" alt="Sonora Multi-Theme Showcase" width="100%" />
-</p>
-
-<p align="center">
-  <sub>以上展示图均为 Sonora 实际界面 2x 高清截图排版合成，无任何概念图或虚构界面。</sub>
 </p>
 
 ---
