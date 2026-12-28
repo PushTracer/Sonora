@@ -1,6 +1,7 @@
+import { seekFromControl } from "../lib/transport";
 import { useEffect, useRef, useState } from "react";
 import { Timer } from "lucide-react";
-import { ipcPlayerSeek, ipcPracticeLoop, ipcSleepTimer } from "../lib/ipc";
+import { ipcPracticeLoop, ipcSleepTimer } from "../lib/ipc";
 import { latestTick } from "../lib/liveBus";
 import { formatMs } from "../lib/timecode";
 import type { timeline } from "../lib/timeline";
@@ -64,10 +65,10 @@ export function PracticeControls({ clock, clipped, toggle }: {
     {open && <section className="sonora-stage-dark glass-dock absolute bottom-11 left-1/2 z-40 w-64 -translate-x-1/2 rounded-2xl bg-slate-950/95 p-3 text-xs text-white shadow-xl">
       <div className="flex justify-between">
         {[-10,10].map(delta => <button key={delta} className={button} disabled={!track}
-          onClick={() => void ipcPlayerSeek(clock.skip(latestTick.positionMs, delta*1000))}>
+          onClick={() => seekFromControl(clock.skip(latestTick.positionMs, delta*1000))}>
           {delta < 0 ? "后退" : "快进"} 10 秒</button>)}
       </div>
-      {!!track?.clip_segments?.length && <button className={button} onClick={toggle}>
+      {!!track?.clip_segments?.length && !track.bvid.startsWith("seg_") && <button className={button} onClick={toggle}>
         时间轴 · {clipped ? "剪辑时长" : "原始时长"}（切换）</button>}
       <div className="mt-2 border-t border-white/15 pt-2">
         <div className="px-2 text-white/70">A {a === null ? "—" : formatMs(a)} · B {b === null ? "—" : formatMs(b)}</div>

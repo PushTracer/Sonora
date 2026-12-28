@@ -182,36 +182,34 @@ impl StreamResolver for BiliStreamResolver {
             Some(tokio::fs::File::open(path).await.ok()?.into_std().await)
         })
     }
-    fn resolve_cid(
+    fn resolve_parts(
         &self,
         bvid: String,
-        cid: i64,
-    ) -> Pin<Box<dyn Future<Output = Result<i64, SonoraError>> + Send>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<sonora_shared::TrackPart>, SonoraError>> + Send>>
+    {
         let client = self.client.clone();
         let db = self.db.clone();
         Box::pin(async move {
-            if cid > 0 {
-                return Ok(cid);
+            let mut cached = db.get_track_parts(&bvid).await?;
+            cached.retain(|p| p.cid > 0);
+            if cached.first().is_some_and(|p| p.page_num == 1) {
+                return Ok(cached);
             }
-            if let Some(first) = db
-                .get_track_parts(&bvid)
-                .await
-                .ok()
-                .and_then(|p| p.into_iter().next())
-            {
-                return Ok(first.cid);
+            if bvid.starts_with("local_") || bvid.starts_with("seg_") {
+                return Err(SonoraError::NotFound(
+                    "本地曲目或分轨信息缺失，请检查曲库后重试".into(),
+                ));
             }
             let (track, parts) = client.get_video_view(&bvid).await?;
-            let first_cid = parts
-                .first()
-                .map(|p| p.cid)
-                .ok_or_else(|| SonoraError::NotFound(format!("no parts found for {bvid}")))?;
-            let db_bg = db.clone();
+            if !parts.first().is_some_and(|p| p.cid > 0) {
+                return Err(SonoraError::NotFound(format!("未找到可播放分 P {bvid}")));
+            }
+            let saved = parts.clone();
             tokio::spawn(async move {
-                let _ = db_bg.upsert_track(&track).await;
-                let _ = db_bg.replace_track_parts(&track.bvid, &parts).await;
+                let _ = db.upsert_track(&track).await;
+                let _ = db.replace_track_parts(&track.bvid, &saved).await;
             });
-            Ok(first_cid)
+            Ok(parts)
         })
     }
 

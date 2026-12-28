@@ -1,3 +1,4 @@
+import { seekFromControl } from "../lib/transport";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import {
@@ -22,7 +23,6 @@ import {
   ipcPlayerNext,
   ipcPlayerPrev,
   ipcPlayerRetry,
-  ipcPlayerSeek,
   ipcPlayerSetMode,
   ipcPlayerSetMute,
   ipcPlayerSetVolume,
@@ -103,7 +103,8 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
   const rawDuration =
     durationMs > 0 ? durationMs : (currentTrack?.duration_sec ?? 0) * 1000;
   const [compact, setCompact] = useState(false);
-  const clipped = compact && !!currentTrack?.clip_segments?.length;
+  const split = !!currentTrack?.bvid.startsWith("seg_");
+  const clipped = (split || compact) && !!currentTrack?.clip_segments?.length;
   const clips = JSON.stringify(currentTrack?.clip_segments ?? []);
   const clock = useMemo(() => timeline(rawDuration, JSON.parse(clips)), [rawDuration, clips]);
   const effectiveDurationMs = clipped ? clock.length : rawDuration;
@@ -176,10 +177,18 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
     }
   };
 
+  const interactionKey = JSON.stringify([currentTrack?.bvid, currentTrack?.cid, clipped]);
+  const interaction = useRef("");
+  const cancelDrag = () => {
+    isDraggingRef.current = false;
+    applyProgressDom(clipped ? clock.elapsed(latestTick.positionMs) : latestTick.positionMs);
+    setHoverTime(null);
+  };
   const handleBarPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || effectiveDurationMs <= 0) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
+    interaction.current = interactionKey;
     isDraggingRef.current = true;
     const ms = calcMsFromClientX(e.clientX);
     dragMsRef.current = ms;
@@ -203,17 +212,19 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
+    if (interaction.current !== interactionKey) return cancelDrag();
+    dragMsRef.current = calcMsFromClientX(e.clientX);
     isDraggingRef.current = false;
-    void ipcPlayerSeek(clipped ? clock.original(dragMsRef.current) : dragMsRef.current);
+    seekFromControl(clipped ? clock.original(dragMsRef.current) : dragMsRef.current);
   };
 
   const handleCommitJump = () => {
     const ms = parseTimeMs(jumpInput);
     setEditingJump(false);
-    if (ms === null || effectiveDurationMs <= 0) return;
+    if (interaction.current !== interactionKey || ms === null || effectiveDurationMs <= 0) return;
     const clamped = Math.min(effectiveDurationMs, Math.max(0, ms));
     applyProgressDom(clamped);
-    void ipcPlayerSeek(clipped ? clock.original(clamped) : clamped);
+    seekFromControl(clipped ? clock.original(clamped) : clamped);
   };
 
   const ModeIcon = mode === "repeat_one" ? Repeat1 : mode === "shuffle" ? Shuffle : Repeat;
@@ -365,6 +376,7 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
               disabled={!currentTrack || effectiveDurationMs <= 0}
               onClick={() => {
                 setJumpInput(formatSec((clipped ? clock.elapsed(latestTick.positionMs) : latestTick.positionMs) / 1000));
+                interaction.current = interactionKey;
                 setEditingJump(true);
               }}
               className="w-11 rounded px-1 text-right transition hover:bg-white/10 hover:text-white disabled:hover:bg-transparent"
@@ -377,7 +389,7 @@ export function PlayerDock({ onOpenClipEditor }: PlayerDockProps) {
             onPointerDown={handleBarPointerDown}
             onPointerMove={handleBarPointerMove}
             onPointerUp={handleBarPointerUp}
-            onPointerCancel={handleBarPointerUp}
+            onPointerCancel={cancelDrag}
             onMouseLeave={() => !isDraggingRef.current && setHoverTime(null)}
             className="group relative -mx-1.5 flex h-5 flex-1 cursor-pointer touch-none select-none items-center px-1.5"
           >

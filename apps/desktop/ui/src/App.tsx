@@ -39,7 +39,6 @@ import {
   ipcFavToggleHeart,
   ipcPing,
   ipcPlayerGetDeviceStatus,
-  ipcPlayerGetQueue,
   ipcPlayerGetSnapshot,
   ipcPlayerPlayNext,
   ipcPlayerPlayQueue,
@@ -73,8 +72,8 @@ import {
   type Track,
   type TrackPart,
 } from "./lib/ipc";
-import { useTelemetry, stateToCode } from "./lib/useTelemetry";
-import { publishTick } from "./lib/liveBus";
+import { useTelemetry } from "./lib/useTelemetry";
+import { acceptPlayback, acceptQueue, refreshPlayback, refreshQueue, playbackSerial } from "./lib/transport";
 import { useAuthStore } from "./store/authStore";
 import { useLibraryStore } from "./store/libraryStore";
 import { usePlayerStore } from "./store/playerStore";
@@ -95,7 +94,7 @@ import { PlayerDock } from "./components/PlayerDock";
 import { QrLoginModal } from "./components/QrLoginModal";
 import { QueueDrawer } from "./components/QueueDrawer";
 import { Sidebar } from "./components/Sidebar";
-import { TrackTable, trackToPlayable } from "./components/TrackTable";
+import { buildSelection, TrackTable, trackToPlayable } from "./components/TrackTable";
 import { SmartPlaylistModal } from "./components/SmartPlaylistModal";
 import { TrackMetadataModal } from "./components/TrackMetadataModal";
 
@@ -137,10 +136,7 @@ export function App() {
 
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const playbackState = usePlayerStore((s) => s.state);
-  const applySnapshot = usePlayerStore((s) => s.applySnapshot);
-  const setOptimisticBuffering = usePlayerStore((s) => s.setOptimisticBuffering);
   const setDeviceStatus = usePlayerStore((s) => s.setDeviceStatus);
-  const setQueue = usePlayerStore((s) => s.setQueue);
   const setPalette = usePlayerStore((s) => s.setPalette);
   const setCommandPaletteOpen = usePlayerStore((s) => s.setCommandPaletteOpen);
   const setNowPlayingOpen = usePlayerStore((s) => s.setNowPlayingOpen);
@@ -200,7 +196,9 @@ export function App() {
   }, [clipTarget]);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [locate, setLocate] = useState(0);
+  const [locate, setLocate] = useState<{ bvid: string; cid: number } | null>(null);
+  const transportError = usePlayerStore(s => s.transportError);
+  const toastTimer = useRef<number | undefined>(undefined);
   const anchor = useRef<string | null>(null);
   const drag = useRef<Array<{bvid:string; cid:number; custom_title:string | null}> | null>(null);
   const [pickerEntries, setPickerEntries] = useState<
@@ -211,7 +209,8 @@ export function App() {
 
   const showToast = (msg: string) => {
     setErrorToast(msg);
-    window.setTimeout(() => setErrorToast(null), 4200);
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setErrorToast(null), 4200);
   };
 
   const showError = (err: unknown) => {
@@ -278,24 +277,9 @@ export function App() {
     void ipcFavListFolders().then(setFolders).catch(showError);
     void ipcTrackClipListBvids().then((clips) => setClippedBvids(new Set(clips))).catch(showError);
     void refreshFavoriteState();
-    void ipcPlayerGetQueue().then((q) => { if (q) setQueue(q); }).catch(showError);
+    if (isTauriEnv()) void refreshQueue().catch(showError);
     void ipcPlayerGetDeviceStatus().then((status) => { if (status) setDeviceStatus(status); }).catch(showError);
-    void ipcPlayerGetSnapshot().then((snap) => {
-      if (snap) {
-        applySnapshot(snap);
-        const code =
-          snap.state === "buffering"
-            ? 1
-            : snap.state === "playing"
-              ? 2
-              : snap.state === "paused"
-                ? 3
-                : snap.state === "error"
-                  ? 4
-                  : 0;
-        publishTick(snap.position_ms, snap.buffered_ms, code);
-      }
-    }).catch(showError);
+    if (isTauriEnv()) void refreshPlayback().catch(showError);
   };
 
   useThemeRules();
@@ -316,11 +300,11 @@ export function App() {
 
     const stopSync = startSyncEventStream((evt) => {
       if (evt.kind === "playback_changed") {
-        applySnapshot(evt.snapshot);
+        acceptPlayback(evt.snapshot);
       } else if (evt.kind === "floating_changed") {
         saveDesktop({[evt.kind_name]: evt.open});
       } else if (evt.kind === "queue_changed") {
-        setQueue(evt.queue);
+        acceptQueue(evt.queue);
       } else if (evt.kind === "device_status_changed") {
         setDeviceStatus(evt.status);
         if (!evt.status.available && evt.status.error_message) {
@@ -354,18 +338,13 @@ export function App() {
     const syncOnRestore = () => {
       void ipcUiSetVisibility(true);
       void Promise.all([
-        ipcPlayerGetSnapshot(),
-        ipcPlayerGetQueue(),
+        isTauriEnv() && refreshPlayback(),
+        isTauriEnv() && refreshQueue(),
         ipcUpdateGetStatus(),
         ipcPlayerGetDeviceStatus(),
         ipcAuthGetSession(),
         ipcFavGetFavoriteState(),
-      ]).then(([snap, q, upd, devStatus, authSess, favState]) => {
-        if (snap) {
-          applySnapshot(snap);
-          publishTick(snap.position_ms, snap.buffered_ms, stateToCode(snap.state));
-        }
-        if (q) setQueue(q);
+      ]).then(([, , upd, devStatus, authSess, favState]) => {
         if (upd) applyUpdateStatus(upd);
         if (devStatus) setDeviceStatus(devStatus);
         if (authSess) setSession(authSess);
@@ -375,7 +354,7 @@ export function App() {
           setRemoteDefaultFolderTitle(favState.remote_default_folder?.title ?? null);
           setSyncRemoteOnHeart(favState.sync_remote_on_heart);
         }
-      });
+      }).catch(showError);
     };
 
     const onVisibility = () => {
@@ -396,6 +375,7 @@ export function App() {
     window.addEventListener("focus", onFocus);
 
     return () => {
+      window.clearTimeout(toastTimer.current);
       stopSync();
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("focus", onFocus);
@@ -437,146 +417,20 @@ export function App() {
   }, [metadataEditor, smartEditor, clipTarget, pickerEntries, maintenanceOpen, themeStudioOpen, commandPaletteOpen, importOpen, nowPlayingOpen, settingsOpen, setThemeStudioOpen, setCommandPaletteOpen, setNowPlayingOpen, setSettingsOpen]);
 
   const resolveAndPlayTrack = async (track: Track, part?: TrackPart, explicitCid?: number) => {
-    try {
-      setPalette(track.palette);
-      const optimistic = trackToPlayable(track, part);
-      if (explicitCid && explicitCid > 0) optimistic.cid = explicitCid;
-      setOptimisticBuffering(optimistic);
-      publishTick(0, 0, 1);
-
-      let chosenCid = part?.cid ?? explicitCid ?? 0;
-      let resolvedTrack = track;
-      if (chosenCid <= 0) {
-        const view = await ipcVideoGetParts(track.bvid);
-        resolvedTrack = view.track;
-        if (resolvedTrack.palette) setPalette(resolvedTrack.palette);
-        chosenCid = view.parts[0]?.cid ?? 0;
-      }
-      if (chosenCid <= 0) {
-        throw new Error("未找到可播放分 P");
-      }
-      const playable = trackToPlayable(resolvedTrack, part);
-      playable.cid = chosenCid;
-      await ipcPlayerPlayTrack(playable, 0);
-    } catch (err) {
-      showError(err);
-    }
-  };
-
-  const buildQueueWithExpandedMultiP = (
-    list: Track[],
-    targetIndex: number,
-    targetParts: TrackPart[],
-    selectedPartCid?: number,
-    cids?: number[],
-  ) => {
-    const playables: ReturnType<typeof trackToPlayable>[] = [];
-    let startIdx = 0;
-    let recordedStart = false;
-    list.forEach((t, i) => {
-      if (t.is_invalid) return;
-      if (i === targetIndex && targetParts.length > 0) {
-        const firstPartStart = playables.length;
-        targetParts.forEach((part) => {
-          if (selectedPartCid && selectedPartCid > 0 && part.cid === selectedPartCid) {
-            startIdx = playables.length;
-            recordedStart = true;
-          }
-          playables.push(trackToPlayable(t, part));
-        });
-        if (!recordedStart) {
-          startIdx = firstPartStart;
-          recordedStart = true;
-        }
-        return;
-      }
-      const p = trackToPlayable(t);
-      p.cid = cids?.[i] ?? 0;
-      if (i === targetIndex && !recordedStart) {
-        startIdx = playables.length;
-        recordedStart = true;
-      }
-      playables.push(p);
-    });
-    return { playables, startIdx };
-  };
-
-  const handlePlayPart = async (track: Track, part: TrackPart) => {
     setPalette(track.palette);
-    setOptimisticBuffering(trackToPlayable(track, part));
-    publishTick(0, 0, 1);
-    try {
-      let parts = expandedParts[track.bvid];
-      if (!parts || parts.length === 0) {
-        const view = await ipcVideoGetParts(track.bvid);
-        parts = view.parts;
-        setExpandedParts((prev) => ({ ...prev, [track.bvid]: parts }));
-      }
-      const trackIdx = displayedTracks.findIndex((t) => t.bvid === track.bvid);
-      if (trackIdx >= 0) {
-        const { playables, startIdx } = buildQueueWithExpandedMultiP(
-          displayedTracks,
-          trackIdx,
-          parts,
-          part.cid,
-          displayedCids,
-        );
-        await ipcPlayerPlayQueue(playables, startIdx);
-      } else {
-        const playables = parts.map((p) => trackToPlayable(track, p));
-        const idx = Math.max(0, parts.findIndex((p) => p.cid === part.cid));
-        await ipcPlayerPlayQueue(playables, idx);
-      }
-    } catch (err) {
-      showError(err);
-    }
+    const playable = trackToPlayable(track, part);
+    if (!part && explicitCid) playable.cid = explicitCid;
+    await ipcPlayerPlayTrack(playable).catch(() => {});
   };
 
-  const handlePlayFromList = async (list: Track[], index: number, cids?: number[]) => {
-    const target = list[index];
+  const playRow = (index: number, part?: TrackPart) => {
+    const target = displayedTracks[index];
     if (!target || target.is_invalid) return;
+    const { tracks, start } = buildSelection(
+      displayedTracks, index, displayedCids, expandedParts[target.bvid], part,
+    );
     setPalette(target.palette);
-
-    const optimistic = trackToPlayable(target);
-    optimistic.cid = cids?.[index] ?? 0;
-    setOptimisticBuffering(optimistic);
-    publishTick(0, 0, 1);
-
-    try {
-      if (target.page_count > 1) {
-        let parts = expandedParts[target.bvid];
-        if (!parts || parts.length === 0) {
-          const view = await ipcVideoGetParts(target.bvid);
-          parts = view.parts;
-          setExpandedParts((prev) => ({ ...prev, [target.bvid]: parts }));
-        }
-        if (parts.length > 1) {
-          const { playables, startIdx } = buildQueueWithExpandedMultiP(
-            list,
-            index,
-            parts,
-            cids?.[index],
-            cids,
-          );
-          await ipcPlayerPlayQueue(playables, startIdx);
-          return;
-        }
-      }
-
-      // Start streaming immediately with zero blocking UI round-trip; Rust resolves `cid` from SQLite cache or API lazily.
-      const playables: ReturnType<typeof trackToPlayable>[] = [];
-      let startIdx = 0;
-      list.forEach((t, i) => {
-        if (t.is_invalid) return;
-        const p = trackToPlayable(t);
-        p.cid = cids?.[i] ?? 0;
-        if (i === index) startIdx = playables.length;
-        playables.push(p);
-      });
-      await ipcPlayerPlayQueue(playables, startIdx);
-    } catch (err) {
-      showError(err);
-    }
+    void ipcPlayerPlayQueue(tracks, start).catch(() => {});
   };
 
   const handlePlayNext = async (track: Track, part?: TrackPart, trackIndex?: number) => {
@@ -877,8 +731,9 @@ export function App() {
     setSearching(true);
     try {
       if (page === 1 && isBiliLinkOrId(trimmed)) {
+        const before = playbackSerial();
         const resolved = await ipcResolveBiliVideo(trimmed);
-        if (searchSeqRef.current !== seq) return;
+        if (searchSeqRef.current !== seq || playbackSerial() !== before) return;
         setSearchResults([resolved.track], trimmed, {
           page: 1,
           total: 1,
@@ -1272,9 +1127,16 @@ export function App() {
                     </button>
                     {currentTrack && <button type="button" className="rounded-lg px-2 py-1 text-xs hover:bg-white/10"
                       onClick={() => {
-                        if (filteredEntries.some(e => e.track.bvid === currentTrack.bvid && (!e.cid || e.cid === currentTrack.cid))) {
-                          setLocate(v => v+1);
-                        } else showToast("当前曲目不在显示列表中");
+                        const before = playbackSerial();
+                        void ipcPlayerGetSnapshot().then(snap => {
+                          if (before !== playbackSerial()) return;
+                          const t = snap?.current_track;
+                          if (t && filteredEntries.some(e => e.track.bvid === t.bvid && (
+                            !e.cid || e.cid === t.cid || expandedParts[t.bvid]?.some(p => p.cid === t.cid)
+                          ))) {
+                            setLocate({ bvid: t.bvid, cid: t.cid });
+                          } else showToast("当前曲目不在显示列表中");
+                        }).catch(showError);
                       }}>定位当前</button>}
                     <button
                       type="button"
@@ -1473,8 +1335,8 @@ export function App() {
                 setSelectedIds(prev => selectRows(visibleIds, prev, from, idx, shift));
                 if (!shift || !from) anchor.current = id;
               } : undefined}
-              onPlayTrack={(_, i) => void handlePlayFromList(displayedTracks, i, displayedCids)}
-              onPlayPart={(t, p) => void handlePlayPart(t, p)}
+              onPlayTrack={(_, i) => playRow(i)}
+              onPlayPart={(_, p, i) => playRow(i, p)}
               onToggleExpand={(t) => void handleToggleExpand(t)}
               onToggleFavorite={(t, idx) => void handleToggleFavorite(t, idx)}
               onFindAlternative={(t) => void handleSearchOrResolve(t.title)}
@@ -1532,7 +1394,14 @@ export function App() {
       </div>
 
       {/* Toast (above modals) */}
-      {errorToast && (
+      {transportError && (
+        <div role="alert" className="glass-dock fixed right-5 top-14 z-[75] max-w-sm rounded-xl px-4 py-3 text-xs text-white">
+          {transportError.message}
+          <button className="ml-3 underline" onClick={transportError.retry}>重试</button>
+          <button className="ml-3" onClick={() => usePlayerStore.setState({ transportError: null })}>关闭</button>
+        </div>
+      )}
+      {errorToast && !transportError && (
         <div className="glass-dock fixed right-5 top-14 z-[70] max-w-sm rounded-xl border-white/20 px-4 py-2.5 text-xs text-white/95 shadow-2xl">
           {errorToast}
         </div>

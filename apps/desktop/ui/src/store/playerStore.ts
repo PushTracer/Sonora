@@ -13,6 +13,7 @@ import type {
 
 interface PlayerStoreState {
   state: PlaybackState;
+  transportError: { message: string; retry: () => void } | null;
   currentTrack: PlayableTrack | null;
   quality: AudioQualityInfo | null;
   deviceStatus: AudioDeviceStatus | null;
@@ -48,6 +49,7 @@ interface PlayerStoreState {
  */
 export const usePlayerStore = create<PlayerStoreState>((set) => ({
   state: "idle",
+  transportError: null,
   currentTrack: null,
   quality: null,
   deviceStatus: null,

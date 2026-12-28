@@ -1,6 +1,6 @@
 import { TrackMenu, type MenuAction } from "./TrackMenu";
 import { dragType } from "../lib/selection";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { motion } from "motion/react";
 import {
@@ -45,7 +45,7 @@ const scrollPositions = new Map<string, number>();
 interface TrackTableProps {
   scope: string;
   cids?: number[];
-  locate: number;
+  locate: Pick<PlayableTrack, "bvid" | "cid"> | null;
   onDragRow: (index: number | null) => void;
   tracks: Track[];
   rowMeta?: Array<TrackRowMeta | undefined>;
@@ -62,7 +62,7 @@ interface TrackTableProps {
   selectedIndices?: Set<number>;
   onToggleSelect?: (index: number, shift: boolean) => void;
   onPlayTrack: (track: Track, index: number) => void;
-  onPlayPart: (track: Track, part: TrackPart) => void;
+  onPlayPart: (track: Track, part: TrackPart, index: number) => void;
   onToggleExpand: (track: Track) => void;
   onToggleFavorite: (track: Track, trackIndex?: number) => void;
   onFindAlternative: (track: Track) => void;
@@ -100,6 +100,43 @@ interface FlatRow {
   track: Track;
   trackIndex: number;
   part?: TrackPart;
+}
+
+export function locateRow(rows: FlatRow[], target: Pick<PlayableTrack, "bvid" | "cid">, cids?: number[]) {
+  let parent = -1, part = -1;
+  for (const [i, row] of rows.entries()) {
+    if (row.track.bvid !== target.bvid) continue;
+    const cid = cids?.[row.trackIndex] ?? 0;
+    if (row.part) {
+      if (row.part.cid === target.cid && part < 0) part = i;
+    } else if (cid && cid === target.cid) return i;
+    else if (!cid && parent < 0) parent = i;
+  }
+  return part >= 0 ? part : parent;
+}
+
+export function buildSelection(list: Track[], index: number, cids?: number[], parts: TrackPart[] = [], selected?: TrackPart) {
+  const tracks: PlayableTrack[] = [];
+  let start = -1;
+  list.forEach((track, i) => {
+    if (track.is_invalid) return;
+    const cid = i === index && selected ? selected.cid : cids?.[i] ?? 0;
+    if (i === index) {
+      start = tracks.length;
+      const matching = parts.findIndex(p => p.cid === cid);
+      // An explicit playlist entry is a single part. Expand a parent or a
+      // clicked child in place, without replacing a missing CID with P1.
+      if (parts.length && (!cid || (selected && matching >= 0))) {
+        start += Math.max(0, matching);
+        for (const part of parts) tracks.push(trackToPlayable(track, part));
+        return;
+      }
+    }
+    const playable = trackToPlayable(track, i === index ? selected : undefined);
+    playable.cid = cid;
+    tracks.push(playable);
+  });
+  return { tracks, start };
 }
 
 /**
@@ -146,7 +183,7 @@ export function TrackTable({
         parts.forEach((part) => {
           out.push({
             kind: "part",
-            key: `p:${track.bvid}:${part.cid}`,
+            key: `p:${track.bvid}:${trackIndex}:${part.cid}`,
             track,
             trackIndex,
             part,
@@ -159,6 +196,7 @@ export function TrackTable({
 
   const virtualizer = useVirtualizer({
     count: rows.length,
+    getItemKey: useCallback((index: number) => rows[index].key, [rows]),
     initialOffset: () => scrollPositions.get(scope) ?? 0,
     getScrollElement: () => parentRef.current,
     estimateSize: (index) => (rows[index]?.kind === "part" ? 42 : 60),
@@ -167,12 +205,11 @@ export function TrackTable({
 
   const lastLocate = useRef(locate);
   useLayoutEffect(() => {
-    if (lastLocate.current === locate) return;
+    if (!locate || lastLocate.current === locate) return;
     lastLocate.current = locate;
-    const index = rows.findIndex(r => r.track.bvid === currentBvid &&
-      (r.part ? r.part.cid === currentCid : !cids?.[r.trackIndex] || cids[r.trackIndex] === currentCid));
+    const index = locateRow(rows, locate, cids);
     if (index >= 0) virtualizer.scrollToIndex(index, {align:"center"});
-  }, [locate, currentBvid, currentCid, rows, cids, virtualizer]);
+  }, [locate, rows, cids, virtualizer]);
   const actions: MenuAction[] = [];
   if (menu && menu.source === tracks) {
     const i = menu.index, t = tracks[i];
@@ -237,7 +274,7 @@ export function TrackTable({
                   </span>
                   <button
                     type="button"
-                    onClick={() => onPlayPart(row.track, p)}
+                    onClick={() => onPlayPart(row.track, p, row.trackIndex)}
                     className={`flex min-w-0 flex-1 items-center gap-2 truncate text-left ${
                       isCurrentPart ? "font-medium text-white" : "text-white/80 hover:text-white"
                     }`}
@@ -344,6 +381,11 @@ export function TrackTable({
               }}
             >
               <div
+                onClick={e => {
+                  if ((e.target as Element).closest("button, a, input")) return;
+                  if (selectionMode) onToggleSelect?.(trackIndex, false);
+                  else if (!track.is_invalid) onPlayTrack(track, trackIndex);
+                }}
                 className={`group flex h-[54px] w-full items-center gap-3 rounded-xl border px-3 transition ${
                   isSelected
                     ? "border-sky-400/45 bg-sky-500/15"
@@ -383,7 +425,7 @@ export function TrackTable({
 
                 <button
                   type="button"
-                  onClick={() => !track.is_invalid && onPlayTrack(track, trackIndex)}
+                  onClick={() => selectionMode ? onToggleSelect?.(trackIndex, false) : !track.is_invalid && onPlayTrack(track, trackIndex)}
                   disabled={track.is_invalid}
                   className="h-10 w-14 shrink-0 overflow-hidden rounded-lg bg-white/10"
                 >

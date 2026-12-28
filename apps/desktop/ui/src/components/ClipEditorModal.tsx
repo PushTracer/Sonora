@@ -29,7 +29,7 @@ import {
   type Track,
   type TrackClipSegment,
 } from "../lib/ipc";
-import { latestTick, publishTick, subscribeLiveTick } from "../lib/liveBus";
+import { latestTick, subscribeLiveTick } from "../lib/liveBus";
 import { SPRING_FLUID } from "../lib/motion";
 import { usePlayerStore } from "../store/playerStore";
 
@@ -80,7 +80,6 @@ export function ClipEditorModal({
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const playbackState = usePlayerStore((s) => s.state);
   const activeDurationMs = usePlayerStore((s) => s.durationMs);
-  const setOptimisticBuffering = usePlayerStore((s) => s.setOptimisticBuffering);
 
   const [scopeMode, setScopeMode] = useState<"part" | "default">(cid > 0 ? "part" : "default");
   const [inheritedFromDefault, setInheritedFromDefault] = useState(false);
@@ -306,8 +305,6 @@ export function ClipEditorModal({
       }
     } else {
       const playable = toPlayable(track, activeCid);
-      setOptimisticBuffering(playable);
-      publishTick(target, 0, 1);
       applyPlayheadDom(target);
       await ipcPlayerPlayTrack(playable, target);
     }
@@ -455,8 +452,6 @@ export function ClipEditorModal({
           }
         } else {
           const playable = { ...toPlayable(track, activeCid), clip_segments: saved.segments };
-          setOptimisticBuffering(playable);
-          publishTick(startAt, 0, 1);
           applyPlayheadDom(startAt);
           await ipcPlayerPlayTrack(playable, startAt);
         }

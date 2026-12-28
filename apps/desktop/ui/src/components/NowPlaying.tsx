@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { seekFromControl } from "../lib/transport";
+import { timeline } from "../lib/timeline";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { ChevronDown, Loader2, Pause, Play, SkipBack, SkipForward } from "lucide-react";
 import {
   ipcPlayerNext,
   ipcPlayerPrev,
-  ipcPlayerSeek,
+  ipcPlayerRetry,
   ipcPlayerTogglePause,
   ipcUiSetVisibility,
   sonoraCoverUrl,
@@ -38,9 +40,12 @@ export function NowPlaying() {
   const coverSrc = track ? sonoraCoverUrl(track.cover_hash, 800) : null;
   const glowColor = palette?.primary ?? "#6378ff";
   const secondaryColor = palette?.secondary ?? "#7dd3fc";
-  const effectiveDurationMs =
+  const rawDuration =
     durationMs > 0 ? durationMs : (track?.duration_sec ?? 0) * 1000;
 
+  const clipped = !!track?.bvid.startsWith("seg_") && !!track.clip_segments?.length;
+  const clock = useMemo(() => timeline(rawDuration, track?.clip_segments), [rawDuration, track?.clip_segments]);
+  const effectiveDurationMs = clipped ? clock.length : rawDuration;
   const barRef = useRef<HTMLDivElement>(null);
   const progressFillRef = useRef<HTMLDivElement>(null);
   const bufferedFillRef = useRef<HTMLDivElement>(null);
@@ -80,6 +85,10 @@ export function NowPlaying() {
     if (!open) return;
 
     const applyDom = (posMs: number, bufMs: number) => {
+      if (clipped) {
+        posMs = clock.elapsed(posMs);
+        bufMs = clock.elapsed(bufMs);
+      }
       const dur = durationRef.current;
       const bufPct = dur > 0 ? Math.min(100, Math.max(0, (bufMs / dur) * 100)) : 0;
       if (bufferedFillRef.current) {
@@ -105,7 +114,7 @@ export function NowPlaying() {
 
     applyDom(latestTick.positionMs, latestTick.bufferedMs);
     return subscribeLiveTick((frame) => applyDom(frame.positionMs, frame.bufferedMs));
-  }, [open, effectiveDurationMs, showRemaining]);
+  }, [open, effectiveDurationMs, showRemaining, clipped, clock, editingJump]);
 
   useEffect(() => {
     if (editingJump && jumpInputRef.current) {
@@ -141,10 +150,18 @@ export function NowPlaying() {
     }
   };
 
+  const interactionKey = JSON.stringify([track?.bvid, track?.cid, clipped]);
+  const interaction = useRef("");
+  const cancelDrag = () => {
+    isDraggingRef.current = false;
+    applyDragDom(clipped ? clock.elapsed(latestTick.positionMs) : latestTick.positionMs);
+    setHoverInfo(null);
+  };
   const handleBarPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || effectiveDurationMs <= 0) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
+    interaction.current = interactionKey;
     isDraggingRef.current = true;
     const ms = calcMsFromClientX(e.clientX);
     dragMsRef.current = ms;
@@ -167,17 +184,19 @@ export function NowPlaying() {
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
+    if (interaction.current !== interactionKey) return cancelDrag();
+    dragMsRef.current = calcMsFromClientX(e.clientX);
     isDraggingRef.current = false;
-    void ipcPlayerSeek(dragMsRef.current);
+    seekFromControl(clipped ? clock.original(dragMsRef.current) : dragMsRef.current);
   };
 
   const handleCommitJump = () => {
     const ms = parseTimeMs(jumpInput);
     setEditingJump(false);
-    if (ms === null || effectiveDurationMs <= 0) return;
+    if (interaction.current !== interactionKey || ms === null || effectiveDurationMs <= 0) return;
     const clamped = Math.min(effectiveDurationMs, Math.max(0, ms));
     applyDragDom(clamped);
-    void ipcPlayerSeek(clamped);
+    seekFromControl(clipped ? clock.original(clamped) : clamped);
   };
 
   return (
@@ -263,7 +282,7 @@ export function NowPlaying() {
                   onPointerDown={handleBarPointerDown}
                   onPointerMove={handleBarPointerMove}
                   onPointerUp={handleBarPointerUp}
-                  onPointerCancel={handleBarPointerUp}
+                  onPointerCancel={cancelDrag}
                   onMouseLeave={() => !isDraggingRef.current && setHoverInfo(null)}
                   className="group relative -mx-2 cursor-pointer touch-none select-none px-2 py-3"
                 >
@@ -290,7 +309,7 @@ export function NowPlaying() {
                     />
 
                     {/* Subtle clip region highlight */}
-                    {track.clip_segments &&
+                    {!clipped && track.clip_segments &&
                       track.clip_segments.length > 0 &&
                       effectiveDurationMs > 0 &&
                       track.clip_segments.map((seg, idx) => {
@@ -363,7 +382,8 @@ export function NowPlaying() {
                     <button
                       type="button"
                       onClick={() => {
-                        setJumpInput(fmtSec(latestTick.positionMs / 1000));
+                        setJumpInput(fmtSec((clipped ? clock.elapsed(latestTick.positionMs) : latestTick.positionMs) / 1000));
+                        interaction.current = interactionKey;
                         setEditingJump(true);
                       }}
                       className="rounded-md px-1.5 py-0.5 font-mono transition hover:bg-white/10 hover:text-white"
@@ -393,6 +413,11 @@ export function NowPlaying() {
                 </div>
               </div>
 
+              {state === "error" && (
+                <button className="mt-2 text-xs text-rose-200 underline" onClick={() => void ipcPlayerRetry()}>
+                  播放失败，点击重试
+                </button>
+              )}
               <div className="mt-5 flex items-center gap-5">
                 <button aria-label="上一首"
                   type="button"
@@ -403,8 +428,8 @@ export function NowPlaying() {
                 </button>
                 <button
                   type="button"
-                  aria-label={isPlaying?"暂停":"播放"}
-                  onClick={() => void ipcPlayerTogglePause()}
+                  aria-label={state === "error" ? "重试播放" : isPlaying ? "暂停" : "播放"}
+                  onClick={() => void (state === "error" ? ipcPlayerRetry() : ipcPlayerTogglePause())}
                   className="flex h-14 w-14 items-center justify-center rounded-full bg-white text-neutral-950 shadow-2xl transition hover:scale-105 active:scale-95"
                 >
                   {isBuffering ? (

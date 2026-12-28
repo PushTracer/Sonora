@@ -11,7 +11,7 @@ use sonora_shared::{
     normalize_clip_segments, AppSettings, AudioDeviceInfo, AudioDeviceStatus, AudioQualityInfo,
     AudioQualityPref, EqSettings, LoudnessMode, PersistedPlaybackSession, PlayMode, PlayableTrack,
     PlaybackErrorKind, PlaybackSnapshot, PlaybackState, QueueSnapshot, ResolvedAudioStream,
-    SonoraError, TrackClipSegment, TrackLoudnessInfo,
+    SonoraError, TrackClipSegment, TrackLoudnessInfo, TrackPart,
 };
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tokio_util::sync::CancellationToken;
@@ -38,14 +38,9 @@ pub trait StreamResolver: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Option<std::fs::File>> + Send>> {
         Box::pin(async { None })
     }
-    /// Resolves the real `cid` for a video when `cid <= 0` so clip loading, cache keys,
-    /// playback snapshots, history, and SMTC all share the exact resolved part identity.
-    fn resolve_cid(
-        &self,
-        _bvid: String,
-        cid: i64,
-    ) -> Pin<Box<dyn Future<Output = Result<i64, SonoraError>> + Send>> {
-        Box::pin(async move { Ok(cid) })
+    /// Resolve a parent once, after the worker has committed the new target.
+    fn resolve_parts(&self, _bvid: String) -> ResolveFuture<Vec<TrackPart>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
 
     fn resolve(
@@ -193,6 +188,8 @@ pub enum EngineEvent {
 }
 
 struct PreparedTrack {
+    requested_cid: i64,
+    parts: Vec<TrackPart>,
     track: PlayableTrack,
     decoder: Box<dyn DecoderBackend>,
     quality: AudioQualityInfo,
@@ -202,6 +199,14 @@ struct PreparedTrack {
     total_bytes: u64,
     cached_loudness: Option<(Option<f32>, f32)>,
     cancel_token: CancellationToken,
+}
+
+impl PreparedTrack {
+    fn matches_selection(&self, target: &PlayableTrack, pref: AudioQualityPref) -> bool {
+        self.track.bvid == target.bvid
+            && self.requested_cid == target.cid
+            && self.quality_pref == pref
+    }
 }
 
 impl Drop for PreparedTrack {
@@ -222,6 +227,7 @@ struct ActiveCrossfade {
 }
 
 struct PendingLoad {
+    expand_parent: bool,
     started: Instant,
     seq: u64,
     track: PlayableTrack,
@@ -274,6 +280,23 @@ fn resolve_track_duration_ms(p: &PreparedTrack) -> u64 {
         .unwrap_or_else(|| (p.track.duration_sec.max(0) as u64) * 1000)
 }
 
+fn seek_target(track: &PlayableTrack, ms: u64, duration: u64, bypass: bool) -> u64 {
+    // The interval is half-open. Seeking exactly to EOF is rejected by some demuxers.
+    let ms = if duration == 0 {
+        ms
+    } else {
+        ms.min(duration - 1)
+    };
+    if bypass || track.clip_segments.is_empty() {
+        return ms;
+    }
+    match evaluate_clip_position(ms, &track.clip_segments) {
+        ClipAction::Continue => ms,
+        ClipAction::JumpTo(start) => start,
+        ClipAction::EndTrack => track.clip_segments.last().unwrap().end_ms.saturating_sub(1),
+    }
+}
+
 fn first_clip_start_ms(track: &PlayableTrack, dur_ms: u64, bypass: bool) -> u64 {
     if bypass || track.clip_segments.is_empty() {
         return 0;
@@ -287,12 +310,18 @@ fn first_clip_start_ms(track: &PlayableTrack, dur_ms: u64, bypass: bool) -> u64 
     }
 }
 
+struct CommandEnvelope {
+    command: AudioCommand,
+    request_id: Option<u64>,
+    expected: Option<(String, i64)>,
+}
+
 #[derive(Clone)]
 pub struct AudioEngine {
     ui_visible: Arc<AtomicBool>,
     protected_cache_keys: Arc<Mutex<HashMap<String, usize>>>,
     transport: Arc<tokio::sync::Notify>,
-    cmd_tx: mpsc::UnboundedSender<AudioCommand>,
+    cmd_tx: mpsc::UnboundedSender<CommandEnvelope>,
     snapshot: Arc<RwLock<PlaybackSnapshot>>,
     queue: Arc<RwLock<QueueSnapshot>>,
     queue_order_meta: Arc<RwLock<(Vec<usize>, Option<usize>)>>,
@@ -493,7 +522,8 @@ impl AudioEngine {
     }
 
     pub async fn snapshot(&self) -> PlaybackSnapshot {
-        let mut snap = self.snapshot.read().await.clone();
+        let guard = self.snapshot.read().await;
+        let mut snap = guard.clone();
         snap.position_ms = self.position_ms.load(Ordering::Relaxed);
         snap.buffered_ms = self.buffered_ms.load(Ordering::Relaxed);
         snap.duration_ms = self.duration_ms.load(Ordering::Relaxed);
@@ -507,7 +537,8 @@ impl AudioEngine {
     /// Captures the full persisted playback session (queue items, exact shuffle order, cursor,
     /// mode, live playback/clip position, and duration) for restart recovery (L06).
     pub async fn persisted_session_snapshot(&self) -> PersistedPlaybackSession {
-        let q = self.queue.read().await.clone();
+        let queue = self.queue.read().await;
+        let q = queue.clone();
         let (play_order, cursor) = self.queue_order_meta.read().await.clone();
         let pos_ms = self.position_ms.load(Ordering::Relaxed);
         let dur_ms = self.duration_ms.load(Ordering::Relaxed);
@@ -575,6 +606,27 @@ impl AudioEngine {
     }
 
     pub async fn send_command(&self, cmd: AudioCommand) -> Result<(), SonoraError> {
+        self.submit(cmd, None, None)
+    }
+
+    pub fn submit(
+        &self,
+        cmd: AudioCommand,
+        request_id: Option<u64>,
+        expected: Option<(String, i64)>,
+    ) -> Result<(), SonoraError> {
+        if let AudioCommand::PlayQueue {
+            tracks,
+            start_index,
+            ..
+        } = &cmd
+        {
+            if *start_index >= tracks.len() {
+                return Err(SonoraError::InvalidInput(
+                    "播放列表已变化，请重新选择曲目".into(),
+                ));
+            }
+        }
         if let AudioCommand::SetSpectrumSubscribed(sub) = cmd {
             self.set_spectrum_subscribed(sub);
             return Ok(());
@@ -594,7 +646,11 @@ impl AudioEngine {
                 | AudioCommand::TogglePause
         );
         self.cmd_tx
-            .send(cmd)
+            .send(CommandEnvelope {
+                command: cmd,
+                request_id,
+                expected,
+            })
             .map_err(|_| SonoraError::Audio("audio worker thread stopped".into()))?;
         if wake_read {
             self.transport.notify_waiters();
@@ -646,41 +702,25 @@ impl WorkerShared {
     }
 
     fn publish_state(&self, snap: PlaybackSnapshot) {
+        // The decode worker is a dedicated OS thread. Never defer an older
+        // write behind a newer snapshot when an IPC reader is active.
+        let mut current = self.snapshot.blocking_write();
         self.position_ms.store(snap.position_ms, Ordering::Relaxed);
         self.buffered_ms.store(snap.buffered_ms, Ordering::Relaxed);
         self.duration_ms.store(snap.duration_ms, Ordering::Relaxed);
         self.state_code.store(snap.state.to_u8(), Ordering::Relaxed);
-        if let Ok(mut g) = self.snapshot.try_write() {
-            *g = snap.clone();
-        } else {
-            let target = self.snapshot.clone();
-            let s = snap.clone();
-            self.runtime.spawn(async move {
-                *target.write().await = s;
-            });
-        }
+        *current = snap.clone();
+        drop(current);
         let _ = self.events_tx.send(EngineEvent::SnapshotChanged(snap));
     }
 
     fn publish_queue_state(&self, queue: &PlaybackQueue) {
         let q = queue.snapshot();
         let meta = (queue.order().to_vec(), queue.cursor());
-        if let Ok(mut g) = self.queue_order_meta.try_write() {
-            *g = meta;
-        } else {
-            let target = self.queue_order_meta.clone();
-            self.runtime.spawn(async move {
-                *target.write().await = meta;
-            });
-        }
-        if let Ok(mut g) = self.queue.try_write() {
-            *g = q.clone();
-        } else {
-            let target = self.queue.clone();
-            let qc = q.clone();
-            self.runtime.spawn(async move {
-                *target.write().await = qc;
-            });
+        {
+            let mut current = self.queue.blocking_write();
+            *self.queue_order_meta.blocking_write() = meta;
+            *current = q.clone();
         }
         let _ = self.events_tx.send(EngineEvent::QueueChanged(q));
     }
@@ -736,6 +776,8 @@ struct RestoredTrackState {
 }
 
 struct WorkerState {
+    request_id: u64,
+    seek_pause: Option<bool>,
     output: Option<OpenedAudioOutput>,
     last_device_status: AudioDeviceStatus,
     last_device_probe: Instant,
@@ -775,6 +817,9 @@ impl WorkerState {
     fn pause(&mut self, shared: &WorkerShared) {
         if let Some(ref mut pl) = self.pending_load {
             pl.pause_after_load = true;
+            if self.seek_pause.is_some() {
+                self.seek_pause = Some(true);
+            }
             return;
         }
         if self.playback_state == PlaybackState::Playing {
@@ -1128,9 +1173,24 @@ impl WorkerState {
         err: Option<String>,
         err_kind: Option<PlaybackErrorKind>,
     ) -> PlaybackSnapshot {
+        if let Some(pl) = &self.pending_load {
+            return self.make_target_snapshot(
+                PlaybackState::Buffering,
+                &pl.track,
+                pl.start_ms,
+                None,
+                None,
+            );
+        }
         let fallback_track = self.restored_track.as_ref().map(|r| &r.track);
-        let active_track = self.current.as_ref().map(|p| &p.track).or(fallback_track);
+        let active_track = self
+            .current
+            .as_ref()
+            .map(|p| &p.track)
+            .or(fallback_track)
+            .or_else(|| self.last_failed.as_ref().map(|(t, _)| t));
         PlaybackSnapshot {
+            request_id: self.request_id,
             state,
             track_key: active_track.map(|t| format!("{}:{}", t.bvid, t.cid)),
             position_ms: pos_ms,
@@ -1154,6 +1214,7 @@ impl WorkerState {
         err_kind: Option<PlaybackErrorKind>,
     ) -> PlaybackSnapshot {
         PlaybackSnapshot {
+            request_id: self.request_id,
             state,
             track_key: Some(format!("{}:{}", track.bvid, track.cid)),
             position_ms: pos_ms,
@@ -1200,7 +1261,7 @@ impl WorkerState {
         let effective_start_ms = if start_ms == 0 {
             first_clip_start_ms(&p.track, dur_ms, bypass_active)
         } else {
-            start_ms
+            seek_target(&p.track, start_ms, dur_ms, bypass_active)
         };
         if effective_start_ms > 0 {
             if let Err(e) = p.decoder.seek_ms(effective_start_ms) {
@@ -1265,6 +1326,7 @@ impl WorkerState {
         self.invalidate_prewarm();
         self.waiting_eof_drain = false;
         self.last_failed = None;
+        self.seek_pause = None;
         self.consecutive_skip_errors = 0;
         self.track_started_emitted = is_recovery;
         if is_recovery {
@@ -1335,6 +1397,7 @@ impl WorkerState {
             self.practice = None;
         }
         self.cancel_pending_load();
+        self.seek_pause = None;
         self.restored_track = None;
         self.active_crossfade = None;
         self.waiting_eof_drain = false;
@@ -1347,11 +1410,11 @@ impl WorkerState {
         }
 
         if allow_preloaded && start_ms == 0 && !ignore_existing_cache {
-            if let Some(hit) = self.preloaded.take().filter(|p| {
-                p.track.bvid == track.bvid
-                    && (track.cid == 0 || p.track.cid == track.cid)
-                    && p.quality_pref == pref
-            }) {
+            if let Some(hit) = self
+                .preloaded
+                .take()
+                .filter(|p| p.matches_selection(&track, pref))
+            {
                 self.start_prepared(shared, hit, 0, false, false);
                 return;
             }
@@ -1364,6 +1427,8 @@ impl WorkerState {
             out.flags.is_playing.store(false, Ordering::Release);
             self.current_gen = out.flags.flush_generation();
         }
+        self.record_consumption(shared, true);
+        self.current = None;
         self.playback_state = PlaybackState::Buffering;
         shared.publish_state(self.make_target_snapshot(
             PlaybackState::Buffering,
@@ -1386,6 +1451,7 @@ impl WorkerState {
         });
 
         self.pending_load = Some(PendingLoad {
+            expand_parent: false,
             started: Instant::now(),
             seq,
             track,
@@ -1436,7 +1502,8 @@ impl WorkerState {
         ));
 
         // Optional skip-on-error setting with strict infinite-loop guard (A02).
-        let can_auto_skip = self.settings.skip_on_error
+        let can_auto_skip = self.seek_pause.is_none()
+            && self.settings.skip_on_error
             && kind != PlaybackErrorKind::DeviceUnavailable
             && self.queue.mode() != PlayMode::RepeatOne
             && self.queue.len() > 1
@@ -1515,7 +1582,7 @@ impl WorkerState {
 }
 
 fn decode_worker_loop(
-    mut cmd_rx: mpsc::UnboundedReceiver<AudioCommand>,
+    mut cmd_rx: mpsc::UnboundedReceiver<CommandEnvelope>,
     shared: WorkerShared,
     initial_settings: AppSettings,
 ) {
@@ -1559,6 +1626,8 @@ fn decode_worker_loop(
     let init_pref = initial_settings.quality_pref;
 
     let mut st = WorkerState {
+        request_id: 0,
+        seek_pause: None,
         output,
         last_device_status: init_device_status,
         last_device_probe: Instant::now(),
@@ -1611,7 +1680,42 @@ fn decode_worker_loop(
 
         // 1. Drain pending commands, coalescing rapid Seek drags to the latest target (A01).
         let mut coalesced_seek: Option<u64> = None;
-        while let Ok(cmd) = cmd_rx.try_recv() {
+        while let Ok(CommandEnvelope {
+            command: cmd,
+            request_id,
+            expected,
+        }) = cmd_rx.try_recv()
+        {
+            if let Some(id) = request_id {
+                st.request_id = id;
+            }
+            let candidate = match &cmd {
+                AudioCommand::Seek(_) => st
+                    .pending_load
+                    .as_ref()
+                    .map(|p| &p.track)
+                    .or_else(|| st.current.as_ref().map(|p| &p.track))
+                    .or_else(|| st.restored_track.as_ref().map(|p| &p.track)),
+                AudioCommand::JumpQueue(idx) => st.queue.items().get(*idx),
+                _ => None,
+            };
+            if matches!(cmd, AudioCommand::Seek(_) | AudioCommand::JumpQueue(_))
+                && candidate.is_none_or(|t| {
+                    expected
+                        .as_ref()
+                        .is_some_and(|(bv, cid)| *bv != t.bvid || (*cid > 0 && t.cid != *cid))
+                })
+            {
+                let mut snap = shared.snapshot.blocking_read().clone();
+                snap.request_id = st.request_id;
+                snap.position_ms = shared.position_ms.load(Ordering::Relaxed);
+                snap.buffered_ms = shared.buffered_ms.load(Ordering::Relaxed);
+                shared.publish_state(snap);
+                let _ = shared.events_tx.send(EngineEvent::Error(
+                    "当前曲目或队列已变化，请重新选择后重试".into(),
+                ));
+                continue;
+            }
             st.record_consumption(&shared, true);
             if matches!(
                 &cmd,
@@ -1674,7 +1778,11 @@ fn decode_worker_loop(
                     st.queue.replace(tracks, start_index);
                     shared.publish_queue_state(&st.queue);
                     if let Some(track) = st.queue.current().cloned() {
+                        let expand = track.cid == 0;
                         st.request_load(&shared, track, 0, pref, false);
+                        if let Some(load) = &mut st.pending_load {
+                            load.expand_parent = expand;
+                        }
                     }
                 }
                 AudioCommand::JumpQueue(idx) => {
@@ -1969,7 +2077,14 @@ fn decode_worker_loop(
                     });
                     if let Some((track, pos_ms)) = target {
                         let pref = st.quality_pref;
+                        let pause = st.seek_pause;
+                        let expand = track.cid == 0;
                         st.request_load_internal(&shared, track, pos_ms, pref, false, false, true);
+                        st.seek_pause = pause;
+                        if let Some(pl) = &mut st.pending_load {
+                            pl.pause_after_load = pause.unwrap_or(false);
+                            pl.expand_parent = expand;
+                        }
                     }
                 }
                 AudioCommand::SetSkipOnError(enabled) => {
@@ -1979,6 +2094,9 @@ fn decode_worker_loop(
                     if let Some(ref mut pl) = st.pending_load {
                         // Remember pause intent while track is still buffering!
                         pl.pause_after_load = !pl.pause_after_load;
+                        if st.seek_pause.is_some() {
+                            st.seek_pause = Some(pl.pause_after_load);
+                        }
                         continue;
                     }
                     if st.playback_state == PlaybackState::Error {
@@ -2023,6 +2141,9 @@ fn decode_worker_loop(
                 AudioCommand::Resume => {
                     if let Some(ref mut pl) = st.pending_load {
                         pl.pause_after_load = false;
+                        if st.seek_pause.is_some() {
+                            st.seek_pause = Some(false);
+                        }
                         continue;
                     }
                     if st.playback_state == PlaybackState::Error {
@@ -2394,30 +2515,24 @@ fn decode_worker_loop(
         if let Some(ms) = coalesced_seek {
             if let Some(ref mut pl) = st.pending_load {
                 pl.start_ms = ms;
+                st.seek_pause = Some(pl.pause_after_load);
+                let track = pl.track.clone();
+                shared.publish_state(st.make_target_snapshot(
+                    PlaybackState::Buffering,
+                    &track,
+                    ms,
+                    None,
+                    None,
+                ));
             } else if let (None, Some(rt)) = (&st.current, st.restored_track.as_mut()) {
-                let (target_ms, dur_ms) = {
-                    let bypass_active =
-                        is_clip_bypassed_for(st.clip_bypass_target.as_ref(), &rt.track);
-                    let clamped = if rt.duration_ms > 0 {
-                        ms.min(rt.duration_ms)
-                    } else {
-                        ms
-                    };
-                    let aligned = if !bypass_active && !rt.track.clip_segments.is_empty() {
-                        match evaluate_clip_position(clamped, &rt.track.clip_segments) {
-                            ClipAction::Continue => clamped,
-                            ClipAction::JumpTo(next_start) => next_start,
-                            ClipAction::EndTrack => {
-                                let last = rt.track.clip_segments.last().unwrap();
-                                last.end_ms.saturating_sub(1000).max(last.start_ms)
-                            }
-                        }
-                    } else {
-                        clamped
-                    };
-                    rt.position_ms = aligned;
-                    (aligned, rt.duration_ms)
-                };
+                let dur_ms = rt.duration_ms;
+                let target_ms = seek_target(
+                    &rt.track,
+                    ms,
+                    dur_ms,
+                    is_clip_bypassed_for(st.clip_bypass_target.as_ref(), &rt.track),
+                );
+                rt.position_ms = target_ms;
                 st.base_pos_ms = target_ms;
                 shared.position_ms.store(target_ms, Ordering::Relaxed);
                 shared.publish_state(st.make_snapshot(
@@ -2428,32 +2543,39 @@ fn decode_worker_loop(
                     None,
                     None,
                 ));
-            } else if let Some(ref mut cur) = st.current {
-                let bypass_active =
-                    is_clip_bypassed_for(st.clip_bypass_target.as_ref(), &cur.track);
-                let target_ms = if !bypass_active && !cur.track.clip_segments.is_empty() {
-                    match evaluate_clip_position(ms, &cur.track.clip_segments) {
-                        ClipAction::Continue => ms,
-                        ClipAction::JumpTo(next_start) => next_start,
-                        ClipAction::EndTrack => {
-                            let last = cur.track.clip_segments.last().unwrap();
-                            last.end_ms.saturating_sub(1000).max(last.start_ms)
-                        }
-                    }
-                } else {
-                    ms
-                };
-                let mut seek_recovery: Option<(PlayableTrack, u64, SonoraError)> = None;
-                if let Err(e) = cur.decoder.seek_ms(target_ms) {
-                    st.practice = None;
-                    warn!("seek error: {e}");
-                    let kind = e.playback_error_kind();
-                    if matches!(
-                        kind,
-                        PlaybackErrorKind::NetworkOffline | PlaybackErrorKind::AuthExpired
-                    ) && st.midstream_recovery_attempts < 2
-                    {
-                        seek_recovery = Some((cur.track.clone(), target_ms, e));
+            } else if let Some(cur) = &st.current {
+                let dur = shared.duration_ms.load(Ordering::Relaxed);
+                let buf = shared.buffered_ms.load(Ordering::Relaxed);
+                let target_ms = seek_target(
+                    &cur.track,
+                    ms,
+                    dur,
+                    is_clip_bypassed_for(st.clip_bypass_target.as_ref(), &cur.track),
+                );
+                let paused = st.playback_state == PlaybackState::Paused;
+                if let Some(out) = &st.output {
+                    out.flags.is_playing.store(false, Ordering::Release);
+                    st.current_gen = out.flags.flush_generation();
+                }
+                shared.publish_state(st.make_snapshot(
+                    PlaybackState::Buffering,
+                    target_ms,
+                    buf,
+                    dur,
+                    None,
+                    None,
+                ));
+                let cur = st.current.as_mut().unwrap();
+                if let Err(err) = cur.decoder.seek_ms(target_ms) {
+                    // A failed demuxer seek may have consumed bytes or invalidated its reader.
+                    // Reopen once on the cancellable loader. Never continue at the old position.
+                    warn!("seek to {target_ms} failed; reopening stream: {err}");
+                    let track = cur.track.clone();
+                    let pref = st.quality_pref;
+                    st.request_load_internal(&shared, track, target_ms, pref, false, true, true);
+                    st.seek_pause = Some(paused);
+                    if let Some(pl) = &mut st.pending_load {
+                        pl.pause_after_load = paused;
                     }
                 } else {
                     st.base_pos_ms = target_ms;
@@ -2468,12 +2590,12 @@ fn decode_worker_loop(
                     if let Ok(mut g) = shared.spectrum.lock() {
                         g.fill(0.0);
                     }
-                    if let Some(ref out) = st.output {
-                        st.current_gen = out.flags.flush_generation();
+                    if let Some(out) = &st.output {
+                        out.flags.is_playing.store(
+                            st.playback_state == PlaybackState::Playing,
+                            Ordering::Release,
+                        );
                     }
-                    shared.position_ms.store(target_ms, Ordering::Relaxed);
-                    let dur = shared.duration_ms.load(Ordering::Relaxed);
-                    let buf = shared.buffered_ms.load(Ordering::Relaxed);
                     shared.publish_state(st.make_snapshot(
                         st.playback_state,
                         target_ms,
@@ -2482,24 +2604,6 @@ fn decode_worker_loop(
                         None,
                         None,
                     ));
-                }
-                if let Some((track, resume_ms, _err)) = seek_recovery {
-                    st.current = None;
-                    st.midstream_recovery_attempts += 1;
-                    let recovery_pref = if st.midstream_recovery_attempts >= 2 {
-                        downgrade_one_tier(st.quality_pref)
-                    } else {
-                        st.quality_pref
-                    };
-                    st.request_load_internal(
-                        &shared,
-                        track,
-                        resume_ms,
-                        recovery_pref,
-                        false,
-                        true,
-                        st.midstream_recovery_attempts >= 2,
-                    );
                 }
             }
         }
@@ -2539,7 +2643,19 @@ fn decode_worker_loop(
                     drop(res);
                 } else {
                     match res {
-                        Ok(prep) => {
+                        Ok(mut prep) => {
+                            // Only the winning parent selection may add sibling parts.
+                            if pl.expand_parent && prep.parts.len() > 1 {
+                                for part in prep.parts.drain(1..).rev() {
+                                    st.queue.insert_next(PlayableTrack {
+                                        cid: part.cid,
+                                        part_title: Some(part.part_title),
+                                        duration_sec: part.duration_sec,
+                                        clip_segments: Vec::new(),
+                                        ..pl.track.clone()
+                                    });
+                                }
+                            }
                             st.start_prepared(
                                 &shared,
                                 prep,
@@ -2661,10 +2777,10 @@ fn decode_worker_loop(
                         if let Some(next_track) = st.queue.peek_next() {
                             let key = format!("{}:{}", next_track.bvid, next_track.cid);
                             let pref = st.quality_pref;
-                            let already_ready = st.preloaded.as_ref().is_some_and(|p| {
-                                format!("{}:{}", p.track.bvid, p.track.cid) == key
-                                    && p.quality_pref == pref
-                            });
+                            let already_ready = st
+                                .preloaded
+                                .as_ref()
+                                .is_some_and(|p| p.matches_selection(&next_track, pref));
                             let already_running = st
                                 .prewarm_job
                                 .as_ref()
@@ -2707,7 +2823,11 @@ fn decode_worker_loop(
                     match evaluate_clip_position(live_pos, &cur.track.clip_segments) {
                         ClipAction::Continue => {}
                         ClipAction::JumpTo(target_ms) => {
-                            if cur.decoder.seek_ms(target_ms).is_ok() {
+                            if let Err(err) = cur.decoder.seek_ms(target_ms) {
+                                let track = cur.track.clone();
+                                st.handle_playback_failure(&shared, track, target_ms, err);
+                                continue;
+                            } else {
                                 st.base_pos_ms = target_ms;
                                 st.pending_samples.clear();
                                 st.pending_cursor = 0;
@@ -2853,11 +2973,9 @@ fn decode_worker_loop(
                                     .queue
                                     .peek_next()
                                     .and_then(|nt| {
-                                        st.preloaded.as_ref().map(|p| {
-                                            p.track.bvid == nt.bvid
-                                                && (nt.cid == 0 || p.track.cid == nt.cid)
-                                                && p.quality_pref == st.quality_pref
-                                        })
+                                        st.preloaded
+                                            .as_ref()
+                                            .map(|p| p.matches_selection(&nt, st.quality_pref))
                                     })
                                     .unwrap_or(false);
                                 if matches_next {
@@ -3115,6 +3233,79 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
+    #[ignore = "requires FFmpeg to synthesize a frequency-coded DASH stream"]
+    fn fragmented_aac_seek_decodes_the_requested_frequency() {
+        let generated = std::process::Command::new(
+            std::env::var_os("FFMPEG").unwrap_or_else(|| "ffmpeg".into()),
+        )
+        .args([
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc=0.08*sin(2*PI*(200+100*floor(t/5))*t):s=44100:d=70",
+            "-ac",
+            "2",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "160k",
+            "-movflags",
+            "+empty_moov+default_base_moof+dash",
+            "-frag_duration",
+            "2000000",
+            "-f",
+            "mp4",
+            "pipe:1",
+        ])
+        .output()
+        .unwrap();
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let url = rt.block_on(spawn_static_audio_server(generated.stdout));
+        let dir = std::env::temp_dir().join(format!("sonora_dash_seek_{}", std::process::id()));
+        let context = stream_fixture(&rt, url, dir.clone());
+        for pass in 0..2 {
+            let mut stream = context
+                .prepare(
+                    mk_track("BVfixture", 17),
+                    AudioQualityPref::HighAac,
+                    false,
+                    CancellationToken::new(),
+                )
+                .unwrap();
+            for sec in [1, 61, 7, 41, 27, 0, 66, 16] {
+                stream.decoder.seek_ms(sec * 1000).unwrap();
+                let mut pcm = Vec::new();
+                let mut left = Vec::new();
+                while left.len() < 13000 {
+                    assert!(matches!(
+                        stream.decoder.decode_stereo_f32(&mut pcm).unwrap(),
+                        DecodeStatus::Frames(_)
+                    ));
+                    left.extend(pcm.iter().step_by(2).copied());
+                }
+                // Ignore AAC priming and count positive crossings over 200 ms.
+                let hz = left[4096..12917]
+                    .windows(2)
+                    .filter(|p| p[0] < 0.0 && p[1] >= 0.0)
+                    .count()
+                    * 5;
+                let expected = 200 + 100 * (sec as usize / 5);
+                eprintln!("pass={pass} target={sec}s observed={hz}Hz expected={expected}Hz");
+                assert!(hz.abs_diff(expected) <= 10);
+            }
+        }
+        drop(context);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     #[ignore = "release microbenchmark: local HTTP and simulated device"]
     fn f04_first_sample() {
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -3122,8 +3313,13 @@ mod tests {
             crate::decoder::make_test_flac_stream(3, 1),
         ));
         let dir = std::env::temp_dir().join(format!("sonora_first_{}", std::process::id()));
+        let context = stream_fixture(&rt, url, dir.clone());
+        run_first_sample(context, dir);
+    }
+
+    fn stream_fixture(rt: &tokio::runtime::Runtime, url: String, dir: PathBuf) -> PrepareContext {
         std::fs::create_dir_all(&dir).unwrap();
-        let context = PrepareContext {
+        PrepareContext {
             worker_id: thread::current().id(),
             transport: Arc::default(),
             cache_dir: dir.clone(),
@@ -3138,7 +3334,10 @@ mod tests {
             http_client: reqwest::Client::builder().no_proxy().build().unwrap(),
             rt: rt.handle().clone(),
             loudness_mode: LoudnessMode::Track,
-        };
+        }
+    }
+
+    fn run_first_sample(context: PrepareContext, dir: PathBuf) {
         let mut factory = MockAudioOutputFactory::new(vec![AudioDeviceInfo {
             id: "test".into(),
             name: "test".into(),
@@ -3468,6 +3667,23 @@ mod tests {
     }
 
     impl StreamResolver for ScenarioResolver {
+        fn resolve_parts(&self, bvid: String) -> ResolveFuture<Vec<TrackPart>> {
+            Box::pin(async move {
+                if bvid != "local_multi" {
+                    return Ok(Vec::new());
+                }
+                Ok((1..=2)
+                    .map(|page_num| TrackPart {
+                        bvid: bvid.clone(),
+                        cid: 20 + page_num,
+                        page_num,
+                        part_title: format!("P{page_num}"),
+                        duration_sec: 37,
+                    })
+                    .collect())
+            })
+        }
+
         fn local_file(
             &self,
             id: String,
@@ -3618,6 +3834,222 @@ mod tests {
             }
         }
         None
+    }
+
+    #[tokio::test]
+    async fn resolving_parent_expands_only_the_selected_row() {
+        let dir = std::env::temp_dir().join(format!("sonora_parent_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("fixture.flac");
+        std::fs::write(&file, crate::decoder::make_test_flac_stream(400, 0)).unwrap();
+        let resolver = Arc::new(ScenarioResolver {
+            good_url: String::new(),
+            corrupt_url: file.to_string_lossy().into_owned(),
+            fail_bvid_once: Arc::default(),
+        });
+        let engine = test_engine(dir.clone(), resolver);
+        let mut rx = engine.subscribe_events();
+        let play = |index| AudioCommand::PlayQueue {
+            tracks: vec![mk_track("local_multi", 22), mk_track("local_multi", 0)],
+            start_index: index,
+            quality_pref: AudioQualityPref::AutoMax,
+        };
+        assert!(engine.submit(play(2), Some(1), None).is_err());
+        engine.submit(play(1), Some(2), None).unwrap();
+        let s = wait_for_snapshot(&mut rx, |s| s.state == PlaybackState::Playing, 3000)
+            .await
+            .unwrap();
+        assert_eq!(s.track_key.as_deref(), Some("local_multi:21"));
+        let q = engine.queue_snapshot().await;
+        assert_eq!(q.current_index, Some(1));
+        assert_eq!(
+            q.items.iter().map(|t| t.cid).collect::<Vec<_>>(),
+            [22, 21, 22]
+        );
+        assert_eq!(q.items[1].part_title.as_deref(), Some("P1"));
+        engine.submit(play(0), Some(3), None).unwrap();
+        let s = wait_for_snapshot(
+            &mut rx,
+            |s| s.state == PlaybackState::Playing && s.request_id == 3,
+            3000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(s.track_key.as_deref(), Some("local_multi:22"));
+        assert_eq!(engine.queue_snapshot().await.items.len(), 2);
+        engine.send_command(AudioCommand::Stop).await.unwrap();
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn paused_seek_failure_reopens_once_then_retries_exact_target() {
+        let dir = std::env::temp_dir().join(format!("sonora_seek_retry_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("fixture.flac");
+        // Valid header, readable opening frames, missing seek destination.
+        let bytes = crate::decoder::make_test_flac_stream(500, 20);
+        std::fs::write(&file, &bytes[..110_000]).unwrap();
+        let resolver = Arc::new(ScenarioResolver {
+            good_url: String::new(),
+            corrupt_url: file.to_string_lossy().into_owned(),
+            fail_bvid_once: Arc::default(),
+        });
+        let engine = test_engine(dir.clone(), resolver);
+        let mut rx = engine.subscribe_events();
+        engine
+            .send_command(AudioCommand::SetSkipOnError(true))
+            .await
+            .unwrap();
+        engine
+            .submit(
+                AudioCommand::PlayQueue {
+                    tracks: vec![mk_track("local_seek", 1), mk_track("local_other", 1)],
+                    start_index: 0,
+                    quality_pref: AudioQualityPref::AutoMax,
+                },
+                Some(10),
+                None,
+            )
+            .unwrap();
+        engine.send_command(AudioCommand::Pause).await.unwrap();
+        wait_for_snapshot(
+            &mut rx,
+            |s| s.request_id == 10 && s.state == PlaybackState::Paused,
+            3000,
+        )
+        .await
+        .unwrap();
+        engine
+            .submit(
+                AudioCommand::Seek(35_000),
+                Some(11),
+                Some(("local_seek".into(), 1)),
+            )
+            .unwrap();
+        let failed = wait_for_snapshot(
+            &mut rx,
+            |s| s.request_id == 11 && s.state == PlaybackState::Error,
+            3000,
+        )
+        .await;
+        assert!(failed.is_some(), "unexpected {:?}", engine.snapshot().await);
+        let failed = failed.unwrap();
+        assert_eq!(failed.position_ms, 35_000);
+        assert_eq!(failed.track_key.as_deref(), Some("local_seek:1"));
+        assert!(failed.error_message.is_some());
+        std::fs::write(&file, bytes).unwrap();
+        engine.send_command(AudioCommand::Retry).await.unwrap();
+        let retried = wait_for_snapshot(&mut rx, |s| s.state == PlaybackState::Paused, 3000)
+            .await
+            .unwrap();
+        assert_eq!(retried.position_ms, 35_000);
+        engine.send_command(AudioCommand::Stop).await.unwrap();
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn selected_part_and_segment_remain_distinct_in_shuffle() {
+        let dir = std::env::temp_dir().join(format!("sonora_seek_queue_{}", std::process::id()));
+        let resolver = Arc::new(ScenarioResolver {
+            good_url: spawn_static_audio_server(crate::decoder::make_test_flac_stream(400, 40))
+                .await,
+            corrupt_url: String::new(),
+            fail_bvid_once: Arc::default(),
+        });
+        let engine = test_engine(dir.clone(), resolver);
+        let mut rx = engine.subscribe_events();
+        let segment = |name: &str, start| PlayableTrack {
+            clip_segments: vec![TrackClipSegment {
+                start_ms: start,
+                end_ms: start + 8000,
+            }],
+            ..mk_track(name, 18)
+        };
+        engine
+            .send_command(AudioCommand::SetMode(PlayMode::Shuffle))
+            .await
+            .unwrap();
+        engine
+            .submit(
+                AudioCommand::PlayQueue {
+                    tracks: vec![
+                        mk_track("BVfixture", 17),
+                        mk_track("BVfixture", 18),
+                        segment("seg_BVfixture_one", 5000),
+                        segment("seg_BVfixture_two", 16000),
+                    ],
+                    start_index: 1,
+                    quality_pref: AudioQualityPref::AutoMax,
+                },
+                Some(1),
+                None,
+            )
+            .unwrap();
+        let first = wait_for_snapshot(&mut rx, |s| s.state == PlaybackState::Playing, 3000)
+            .await
+            .unwrap();
+        assert_eq!(first.track_key.as_deref(), Some("BVfixture:18"));
+        engine
+            .submit(
+                AudioCommand::JumpQueue(2),
+                Some(2),
+                Some(("seg_BVfixture_one".into(), 18)),
+            )
+            .unwrap();
+        engine
+            .submit(
+                AudioCommand::JumpQueue(3),
+                Some(3),
+                Some(("seg_BVfixture_two".into(), 18)),
+            )
+            .unwrap();
+        engine
+            .submit(
+                AudioCommand::Seek(18500),
+                Some(4),
+                Some(("seg_BVfixture_two".into(), 18)),
+            )
+            .unwrap();
+        let final_snap = wait_for_snapshot(
+            &mut rx,
+            |s| s.state == PlaybackState::Playing && s.request_id == 4,
+            3000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            final_snap.track_key.as_deref(),
+            Some("seg_BVfixture_two:18")
+        );
+        assert_eq!(final_snap.position_ms, 18500);
+        // A delayed click from an older queue and an old drag must not affect the new track.
+        engine
+            .submit(
+                AudioCommand::JumpQueue(0),
+                Some(5),
+                Some(("BVfixture".into(), 18)),
+            )
+            .unwrap();
+        engine
+            .submit(
+                AudioCommand::Seek(0),
+                Some(6),
+                Some(("seg_BVfixture_one".into(), 18)),
+            )
+            .unwrap();
+        let kept = wait_for_snapshot(&mut rx, |s| s.request_id == 6, 3000)
+            .await
+            .unwrap();
+        assert_eq!(kept.track_key, final_snap.track_key);
+        assert!(kept.position_ms >= 18500);
+        let queue = engine.queue_snapshot().await;
+        assert_eq!(queue.mode, PlayMode::Shuffle);
+        assert_eq!(queue.current_index, Some(3));
+        engine.send_command(AudioCommand::Stop).await.unwrap();
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -4012,6 +4444,7 @@ mod tests {
                         "mid-stream error must NOT falsely advance to Track 2"
                     );
                     if s.state == PlaybackState::Buffering
+                        && s.quality.is_none()
                         && s.track_key.as_deref() == Some("BV1_MID_1:101")
                     {
                         saw_recovery_buffering = true;

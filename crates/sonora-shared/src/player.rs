@@ -128,6 +128,9 @@ pub struct TrackLoudnessInfo {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PlaybackSnapshot {
+    /// Last UI transport intent processed by the worker, never persisted.
+    #[serde(default)]
+    pub request_id: u64,
     pub state: PlaybackState,
     pub track_key: Option<String>,
     pub position_ms: u64,

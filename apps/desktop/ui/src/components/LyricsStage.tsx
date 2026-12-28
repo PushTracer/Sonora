@@ -1,3 +1,4 @@
+import { seekFromControl } from "../lib/transport";
 import { LyricOptions,loadStyle } from "./LyricOptions";
 import { ipcSearchCancel } from "../lib/ipc";
 import { embeddedOffset, lyricIndexAt, parseLrcClient } from "../lib/lrc";
@@ -25,7 +26,6 @@ import {
   ipcLyricsSearchCandidates,
   ipcLyricsSelectCandidate,
   ipcLyricsSetOffset,
-  ipcPlayerSeek,
   type LyricsCandidate,
   type LyricsRevision,
   type PlayableTrack,
@@ -550,7 +550,7 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
                 type="button"
                 onMouseEnter={() => setHoveredIdx(i)}
                 onMouseLeave={() => setHoveredIdx(null)}
-                onClick={() => void ipcPlayerSeek(Math.max(0, line.timeMs - offsetMs))}
+                onClick={() => seekFromControl(Math.max(0, line.timeMs - offsetMs))}
                 animate={{
                   scale: isActive ? 1.04 : 1,
                   opacity,

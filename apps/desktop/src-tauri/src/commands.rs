@@ -883,20 +883,22 @@ pub async fn player_play_track(
     state: State<'_, AppState>,
     track: PlayableTrack,
     start_ms: Option<u64>,
+    request_id: Option<u64>,
 ) -> Result<(), SonoraError> {
     let settings = state.db.get_settings().await?;
     let mut t = track;
     if t.cover_hash.is_none() && !t.cover_url.is_empty() {
         t.cover_hash = Some(cover_hash(&t.cover_url));
     }
-    state
-        .audio
-        .send_command(AudioCommand::LoadAndPlay {
+    state.audio.submit(
+        AudioCommand::LoadAndPlay {
             track: t,
             start_ms: start_ms.unwrap_or(0),
             quality_pref: settings.quality_pref,
-        })
-        .await
+        },
+        request_id,
+        None,
+    )
 }
 
 #[tauri::command]
@@ -904,6 +906,7 @@ pub async fn player_play_queue(
     state: State<'_, AppState>,
     tracks: Vec<PlayableTrack>,
     start_index: usize,
+    request_id: Option<u64>,
 ) -> Result<(), SonoraError> {
     let settings = state.db.get_settings().await?;
     let enriched: Vec<PlayableTrack> = tracks
@@ -915,25 +918,27 @@ pub async fn player_play_queue(
             t
         })
         .collect();
-    state
-        .audio
-        .send_command(AudioCommand::PlayQueue {
+    state.audio.submit(
+        AudioCommand::PlayQueue {
             tracks: enriched,
             start_index,
             quality_pref: settings.quality_pref,
-        })
-        .await
+        },
+        request_id,
+        None,
+    )
 }
 
 #[tauri::command]
-pub async fn player_jump_queue(
+pub fn player_jump_queue(
     state: State<'_, AppState>,
     index: usize,
+    request_id: Option<u64>,
+    expected: Option<(String, i64)>,
 ) -> Result<(), SonoraError> {
     state
         .audio
-        .send_command(AudioCommand::JumpQueue(index))
-        .await
+        .submit(AudioCommand::JumpQueue(index), request_id, expected)
 }
 
 #[tauri::command]
@@ -1080,11 +1085,15 @@ pub async fn player_sleep_timer(
 }
 
 #[tauri::command]
-pub async fn player_seek(state: State<'_, AppState>, position_ms: u64) -> Result<(), SonoraError> {
+pub fn player_seek(
+    state: State<'_, AppState>,
+    position_ms: u64,
+    request_id: Option<u64>,
+    expected: Option<(String, i64)>,
+) -> Result<(), SonoraError> {
     state
         .audio
-        .send_command(AudioCommand::Seek(position_ms))
-        .await
+        .submit(AudioCommand::Seek(position_ms), request_id, expected)
 }
 
 #[tauri::command]

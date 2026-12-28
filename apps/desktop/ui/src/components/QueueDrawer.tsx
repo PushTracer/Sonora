@@ -176,7 +176,7 @@ export function QueueDrawer() {
 
                     <button
                       type="button"
-                      onClick={() => void ipcPlayerJumpQueue(idx)}
+                      onClick={() => void ipcPlayerJumpQueue(idx, item).catch(() => {})}
                       className="flex min-w-0 flex-1 items-center gap-2 text-left"
                     >
                       <span className="w-5 shrink-0 text-center text-[10px] text-white/40 tabular-nums">

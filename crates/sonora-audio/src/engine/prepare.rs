@@ -19,19 +19,27 @@ impl PrepareContext {
         };
 
         check_cancel()?;
-        if track.cid <= 0 {
-            let resolved_cid = self
+        let requested_cid = track.cid;
+        let parts = if track.cid <= 0 {
+            let parts = self
                 .rt
-                .block_on(self.resolver.resolve_cid(track.bvid.clone(), track.cid))?;
-            if resolved_cid > 0 {
-                track.cid = resolved_cid;
+                .block_on(self.resolver.resolve_parts(track.bvid.clone()))?;
+            if let Some(first) = parts.first() {
+                track.cid = first.cid;
+                if parts.len() > 1 {
+                    track.part_title = Some(first.part_title.clone());
+                    track.duration_sec = first.duration_sec;
+                }
             }
-        }
+            parts
+        } else {
+            Vec::new()
+        };
 
         check_cancel()?;
-        if let Ok(Some(segs)) = self
+        if let Some(segs) = self
             .rt
-            .block_on(self.resolver.load_clip(track.bvid.clone(), track.cid))
+            .block_on(self.resolver.load_clip(track.bvid.clone(), track.cid))?
         {
             track.clip_segments = normalize_clip_segments(segs);
         } else if !track.clip_segments.is_empty() {
@@ -39,6 +47,11 @@ impl PrepareContext {
         }
 
         check_cancel()?;
+        if track.bvid.starts_with("seg_") && track.clip_segments.is_empty() {
+            return Err(SonoraError::InvalidInput(
+                "分轨区间缺失，请检查剪辑后重试".into(),
+            ));
+        }
         let track_key = format!("{}:{}", track.bvid, track.cid);
         let album_key = track.bvid.clone();
         let cached_loudness = self
@@ -71,6 +84,8 @@ impl PrepareContext {
                 is_fallback: !track.bvid.starts_with("local_"),
             };
             Ok(PreparedTrack {
+                requested_cid,
+                parts: parts.clone(),
                 track: track.clone(),
                 decoder: Box::new(decoder),
                 quality,
@@ -192,6 +207,8 @@ impl PrepareContext {
                         quality.is_fallback = true;
                     }
                     return Ok(PreparedTrack {
+                        requested_cid,
+                        parts,
                         track,
                         decoder: Box::new(decoder),
                         quality,

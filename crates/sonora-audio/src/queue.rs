@@ -24,6 +24,10 @@ impl PlaybackQueue {
         }
     }
 
+    pub(crate) fn items(&self) -> &[PlayableTrack] {
+        &self.items
+    }
+
     pub fn order(&self) -> &[usize] {
         &self.order
     }
@@ -254,6 +258,8 @@ impl PlaybackQueue {
                 if item.bvid == track.bvid {
                     if item.cid <= 0 && track.cid > 0 {
                         item.cid = track.cid;
+                        item.part_title.clone_from(&track.part_title);
+                        item.duration_sec = track.duration_sec;
                     }
                     if item.cid == track.cid || track.cid == 0 {
                         item.clip_segments = track.clip_segments.clone();

@@ -1,3 +1,4 @@
+import { awaitingPlayback, ordered, selectPlayback, seekPlayback } from "./transport";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { publishSpectrum, publishTick } from "./liveBus";
 
@@ -595,6 +596,7 @@ export interface PlayableTrack {
 }
 
 export interface PlaybackSnapshot {
+  request_id?: number;
   state: PlaybackState;
   track_key: string | null;
   position_ms: number;
@@ -1178,32 +1180,32 @@ export const ipcPlaylistImportItems = (
 
 // ---- Player ----
 export const ipcPlayerPlayTrack = (track: PlayableTrack, startMs = 0) =>
-  invoke<void>("player_play_track", { track, startMs });
+  selectPlayback({ command: "player_play_track", args: { track, startMs }, track, position: startMs });
 export const ipcPlayerPlayQueue = (tracks: PlayableTrack[], startIndex: number) =>
-  invoke<void>("player_play_queue", { tracks, startIndex });
-export const ipcPlayerJumpQueue = (index: number) => invoke<void>("player_jump_queue", { index });
+  selectPlayback({ command: "player_play_queue", args: { tracks, startIndex }, track: tracks[startIndex] });
+export const ipcPlayerJumpQueue = (index: number, track: PlayableTrack) =>
+  selectPlayback({ command: "player_jump_queue", args: { index, expected: [track.bvid, track.cid] }, track });
 export const ipcPlayerReorderQueue = (fromIndex: number, toIndex: number) =>
-  invoke<void>("player_reorder_queue", { fromIndex, toIndex });
+  ordered("player_reorder_queue", { fromIndex, toIndex });
 export const ipcPlayerRemoveQueueItem = (index: number) =>
-  invoke<void>("player_remove_queue_item", { index });
+  ordered("player_remove_queue_item", { index });
 export const ipcPlayerPlayNext = (track: PlayableTrack) =>
-  invoke<void>("player_play_next", { track });
-export const ipcPlayerClearQueue = () => invoke<void>("player_clear_queue");
-export const ipcPlayerTogglePause = () => invoke<void>("player_toggle_pause");
-export const ipcPlayerResume = () => invoke<void>("player_resume");
-export const ipcPlayerNext = () => invoke<void>("player_next");
-export const ipcPlayerPrev = () => invoke<void>("player_prev");
-export const ipcPlayerRetry = () => invoke<void>("player_retry");
+  ordered("player_play_next", { track });
+export const ipcPlayerClearQueue = () => ordered("player_clear_queue");
+export const ipcPlayerTogglePause = () => ordered("player_toggle_pause");
+export const ipcPlayerResume = () => ordered("player_resume");
+export const ipcPlayerNext = () => ordered("player_next");
+export const ipcPlayerPrev = () => ordered("player_prev");
+export const ipcPlayerRetry = () => ordered("player_retry");
 export const ipcPlayerSetSkipOnError = (enabled: boolean) =>
   invoke<void>("player_set_skip_on_error", { enabled });
 export const ipcPracticeLoop = (track: PlayableTrack, bounds: [number, number] | null) =>
   invoke<void>("player_practice_loop", { bvid: track.bvid, cid: track.cid, bounds });
 export const ipcSleepTimer = (minutes: number | null) => invoke<void>("player_sleep_timer", { minutes });
-export const ipcPlayerSeek = (positionMs: number) =>
-  invoke<void>("player_seek", { positionMs: Math.max(0, Math.round(positionMs)) });
+export const ipcPlayerSeek = seekPlayback;
 export const ipcPlayerSetVolume = (volume: number) => invoke<void>("player_set_volume", { volume });
 export const ipcPlayerSetMute = (muted: boolean) => invoke<void>("player_set_mute", { muted });
-export const ipcPlayerSetMode = (mode: PlayMode) => invoke<void>("player_set_mode", { mode });
+export const ipcPlayerSetMode = (mode: PlayMode) => ordered("player_set_mode", { mode });
 export const ipcPlayerSetQualityPref = (pref: AudioQualityPref) =>
   invoke<void>("player_set_quality_pref", { pref });
 export const ipcPlayerSetEq = (eq: EqSettings) => invoke<void>("player_set_eq", { eq });
@@ -1430,7 +1432,7 @@ export function startPlaybackTickStream(): () => void {
     const pos = Number(view.getBigUint64(0, true));
     const buf = Number(view.getBigUint64(8, true));
     const state = view.getUint8(16);
-    publishTick(pos, buf, state);
+    if (!awaitingPlayback()) publishTick(pos, buf, state);
   };
   return subscribe("subscribe_playback_tick", channel, true);
 }
