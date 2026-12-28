@@ -367,6 +367,8 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(channels::Subscriptions::default())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(commands::install::Pending::default())
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("sonora-context-menu")
                 .js_init_script_on_all_frames(include_str!("context-menu.js"))
@@ -1154,6 +1156,9 @@ pub fn run() {
             commands::theme_install_from_url,
             commands::theme_rollback,
             commands::update_get_status,
+            commands::install::update_supported,
+            commands::install::update_prepare,
+            commands::install::update_finish,
             commands::update_set_enabled,
             commands::update_check_now,
             commands::update_dismiss_prompt,

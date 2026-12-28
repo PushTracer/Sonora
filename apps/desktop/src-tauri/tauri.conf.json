@@ -30,6 +30,14 @@
       "csp": "default-src 'self' ipc: http://ipc.localhost; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data: blob: http://sonora-img.localhost sonora-img:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERCRkFDQjMyOEI3M0E2MzMKUldRenBuT0xNc3Y2MjNEWFNFT3hiMU1zWHBpRkZNcTRVRW5lbGNkcU40SlJiTVBlQjlSNTNhQTEK",
+      "requireSignedVersion": true,
+      "endpoints": ["https://github.com/PushTracer/Sonora/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",

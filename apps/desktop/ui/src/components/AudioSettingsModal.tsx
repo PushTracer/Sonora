@@ -37,6 +37,7 @@ import {
 import { SPRING_FLUID } from "../lib/motion";
 import { usePlayerStore } from "../store/playerStore";
 import { useThemeStore } from "../store/themeStore";
+import {SignedUpdate} from "./SignedUpdate";
 import { useUpdateStore } from "../store/updateStore";
 import { BackupPanel } from "./BackupPanel";
 
@@ -775,6 +776,7 @@ export function AudioSettingsModal() {
                         查看发布页
                       </button>
                     </div>
+                    <SignedUpdate key={updateStatus.latest_version} version={updateStatus.latest_version}/>
                     {updateStatus.notes && (
                       <p className="mt-2 whitespace-pre-line break-words text-[11px] leading-relaxed text-white/75">
                         {updateStatus.notes}

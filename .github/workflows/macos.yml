@@ -1,0 +1,82 @@
+name: macOS release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref_type == 'tag'
+    runs-on: macos-latest
+    timeout-minutes: 50
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: native-app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm --prefix apps/desktop/ui ci
+      - run: node apps/desktop/ui/scripts/verify-release.mjs
+      - run: npm --prefix apps/desktop/ui run build
+      - run: cargo build --release --locked -p sonora-desktop
+      - working-directory: apps/desktop/src-tauri
+        run: node ../ui/node_modules/@tauri-apps/cli/tauri.js bundle --bundles app
+      - name: Verify application and archive
+        run: |
+          test -x target/release/bundle/macos/Sonora.app/Contents/MacOS/sonora-desktop
+          version="${GITHUB_REF_NAME#v}"
+          archive="Sonora-$version-macos-$(uname -m).zip"
+          test "$(plutil -extract CFBundleShortVersionString raw target/release/bundle/macos/Sonora.app/Contents/Info.plist)" = "$version"
+          ditto -c -k --keepParent target/release/bundle/macos/Sonora.app "$archive"
+          unzip -tq "$archive"
+          shasum -a 256 "$archive" > "$archive.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sonora-app
+          path: Sonora-*-macos-*.zip*
+          if-no-files-found: error
+
+  append:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sonora-app
+      - name: Append to the matching published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          for i in {1..40}; do
+            if gh release view "$tag" --json isDraft --jq '.isDraft' | grep -qx false; then break; fi
+            sleep 20
+          done
+          test "$(gh release view "$tag" --json isDraft --jq '.isDraft')" = false
+          files=(Sonora-"${tag#v}"-macos-*.zip)
+          test "${#files[@]}" = 1
+          zip="${files[0]}"
+          sha256sum -c "$zip.sha256"
+          for file in "$zip" "$zip.sha256"; do
+            query=".assets[] | select(.name == \"$file\") | .digest"
+            if ! gh api "repos/$GH_REPO/releases/tags/$tag" --jq "$query" | grep -q .; then
+              gh release upload "$tag" "$file"
+            fi
+            test "$(gh api "repos/$GH_REPO/releases/tags/$tag" --jq "$query")" = "sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+          done

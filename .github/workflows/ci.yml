@@ -80,7 +80,6 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-24.04, bundle: deb }
-          - { os: macos-latest, bundle: app }
           - { os: windows-latest, bundle: nsis }
     env:
       RUSTUP_TOOLCHAIN: stable
@@ -103,10 +102,6 @@ jobs:
       - run: cargo build --release --locked -p sonora-desktop
       - working-directory: apps/desktop/src-tauri
         run: node ../ui/node_modules/@tauri-apps/cli/tauri.js bundle --bundles ${{ matrix.bundle }}
-      - if: runner.os == 'macOS'
-        run: |
-          test -x target/release/bundle/macos/Sonora.app/Contents/MacOS/sonora-desktop
-          ditto -c -k --keepParent target/release/bundle/macos/Sonora.app target/release/bundle/Sonora-macos-$(uname -m).zip
       - if: runner.os == 'Linux'
         run: dpkg-deb --info target/release/bundle/deb/*.deb
       - if: runner.os == 'Windows'
@@ -124,11 +119,17 @@ jobs:
           $result = Start-Process -FilePath "$directory/uninstall.exe" -ArgumentList "/S _?=$directory" -PassThru -Wait -WindowStyle Hidden
           if ($result.ExitCode -or (Test-Path "$directory/sonora-desktop.exe")) { throw 'Uninstall failed' }
           if (!(Test-Path $marker)) { throw 'Silent uninstall removed profile data' }
+          # This branch runs only in GitHub's disposable VM, with our synthetic profile.
+          if ('${{ runner.environment }}' -ne 'github-hosted') { throw 'Expected hosted runner' }
+          if ((Get-ChildItem -Force $profileDir).Count -ne 1) { throw 'Unexpected profile contents' }
+          $result = Start-Process -FilePath $setup.FullName -ArgumentList "/S /D=$directory" -PassThru -Wait -WindowStyle Hidden
+          if ($result.ExitCode -or !(Test-Path $marker)) { throw 'Reinstall failed or data missing' }
+          $result = Start-Process -FilePath "$directory/uninstall.exe" -ArgumentList "/S /DELETEAPPDATA _?=$directory" -PassThru -Wait -WindowStyle Hidden
+          if ($result.ExitCode -or (Test-Path $marker)) { throw 'Explicit data cleanup failed' }
       - uses: actions/upload-artifact@v4
         with:
           name: sonora-${{ matrix.bundle }}
           if-no-files-found: error
           path: |
             target/release/bundle/deb/*.deb
-            target/release/bundle/*.zip
             target/release/bundle/nsis/*.exe

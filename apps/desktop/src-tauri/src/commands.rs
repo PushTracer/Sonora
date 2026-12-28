@@ -1,4 +1,5 @@
 pub mod floating;
+pub mod install;
 pub mod lyrics;
 pub mod media;
 use std::time::{SystemTime, UNIX_EPOCH};
