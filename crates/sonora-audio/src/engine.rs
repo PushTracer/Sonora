@@ -833,7 +833,7 @@ impl WorkerState {
 
     fn current_live_pos_ms(&self, shared: &WorkerShared) -> u64 {
         if let Some(ref out) = self.output {
-            let played = out.flags.played_frames.load(Ordering::Relaxed);
+            let played = out.flags.track_frames();
             let live =
                 self.base_pos_ms + (played as u128 * 1000 / out.sample_rate.max(1) as u128) as u64;
             let dur = shared.duration_ms.load(Ordering::Relaxed);
@@ -2625,8 +2625,8 @@ fn decode_worker_loop(
                     );
                     continue;
                 }
-                let live_pos =
-                    st.base_pos_ms + (played as u128 * 1000 / out_sr.max(1) as u128) as u64;
+                let live_pos = st.base_pos_ms
+                    + (flags.track_frames() as u128 * 1000 / out_sr.max(1) as u128) as u64;
                 let dur = shared.duration_ms.load(Ordering::Relaxed);
                 if dur > 0 {
                     shared
@@ -3034,23 +3034,34 @@ fn decode_worker_loop(
                         st.persist_track_loudness_if_clean(&shared);
                         let _ = st.queue.advance_next(false);
                         shared.publish_queue_state(&st.queue);
+                        // The mixer works ahead of the device. Count the ring and the
+                        // final mixed block, excluding the incoming-only remainder.
+                        if let Some(out) = &st.output {
+                            let queued = out.producer.buffer().capacity() - out.producer.slots()
+                                + (st.pending_samples.len() - st.pending_cursor) / 2;
+                            out.flags.start_mixed_track(
+                                queued as u64,
+                                xf.mixer.incoming_consumed_frames(),
+                            );
+                        }
                         let mut rem = xf.mixer.take_incoming_remainder();
                         if !rem.is_empty() {
                             st.master_dsp.process_master(&mut rem);
                             st.pending_samples.extend_from_slice(&rem);
                         }
-                        let handoff_pos_ms = xf
-                            .next_start_ms
-                            .saturating_add(xf.mixer.incoming_elapsed_ms());
+                        st.base_pos_ms = xf.next_start_ms;
+                        let handoff_pos_ms =
+                            st.base_pos_ms
+                                .saturating_add(st.output.as_ref().map_or(0, |out| {
+                                    out.flags.track_frames() * 1000 / u64::from(out_sr.max(1))
+                                }));
                         let next_dur_ms = resolve_track_duration_ms(&xf.next);
                         if !is_clip_bypassed_for(st.clip_bypass_target.as_ref(), &xf.next.track) {
                             st.clip_bypass_target = None;
                         }
                         st.track_dsp = Some(xf.next_dsp);
-                        st.base_pos_ms = handoff_pos_ms;
                         st.invalidate_prewarm();
                         if let Some(ref out) = st.output {
-                            out.flags.played_frames.store(0, Ordering::Release);
                             out.flags.is_playing.store(true, Ordering::Release);
                         }
                         if xf.next.quality.is_fallback {

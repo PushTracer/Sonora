@@ -7,7 +7,26 @@ export interface ParsedLyricLine {
 
 const TIME_TAG_RE = /\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]/g;
 
+/** A positive LRC offset advances the lyric, as does the per-track adjustment. */
+export function embeddedOffset(raw: string): number {
+  const match = /^\s*\[offset:\s*([+-]?\d+)\s*\]\s*$/im.exec(raw);
+  const offset = Number(match?.[1]);
+  return Number.isSafeInteger(offset) ? offset : 0;
+}
+
+/** Last line at or before the playback clock. No active line during the intro. */
+export function lyricIndexAt(lines: readonly ParsedLyricLine[], time: number): number {
+  let lo = 0, hi = lines.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (lines[mid].timeMs <= time) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo - 1;
+}
+
 export function parseLrcClient(raw: string): ParsedLyricLine[] {
+  const offset = embeddedOffset(raw);
   const map = new Map<number, ParsedLyricLine>();
   for (const rawLine of raw.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -43,14 +62,15 @@ export function parseLrcClient(raw: string): ParsedLyricLine[] {
     })).filter(w=>w.text.length>0);
     const timed = words.length>0 && tags[0].index===0 && words.every((w,i)=>i===0 || w.start>=words[i-1].start);
     if (!text) continue;
-    for (const ts of times) {
+    for (const rawTime of times) {
+      const ts = rawTime - offset;
       const existing = map.get(ts);
       if (existing) {
         if (!existing.translation && existing.text !== text) {
           existing.translation = text;
         }
       } else {
-        map.set(ts, { timeMs: ts, text, words: timed ? words : undefined });
+        map.set(ts, { timeMs: ts, text, words: timed ? words.map(w => ({...w, start:w.start + ts - times[0]})) : undefined });
       }
     }
   }

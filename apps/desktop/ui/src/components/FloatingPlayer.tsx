@@ -5,8 +5,9 @@ import {Pause, Play, SkipBack, SkipForward, X} from "lucide-react";
 import {ipcPlayerGetSnapshot,ipcPlayerNext,ipcPlayerPrev,ipcPlayerTogglePause,ipcWindowShowMain,
   startPlaybackTickStream,startSyncEventStream,type LyricsEntry,type PlaybackSnapshot} from "../lib/ipc";
 import {readDesktop,saveDesktop,showFloating} from "../lib/desktop";
-import {latestTick,subscribeLiveTick} from "../lib/liveBus";
-import {parseLrcClient} from "../lib/lrc";
+import {stateToCode} from "../lib/useTelemetry";
+import {latestTick,publishTick,subscribeLiveTick} from "../lib/liveBus";
+import {lyricIndexAt,parseLrcClient} from "../lib/lrc";
 import {applyThemeToDocument, hydrateCachedTheme} from "../lib/themeRuntime";
 
 const kind=location.hash==="#lyrics"?"lyrics":"mini";
@@ -15,46 +16,57 @@ export function FloatingPlayer(){
   const [locked,setLocked]=useState(readDesktop().locked);
   const lyric=useRef<HTMLDivElement>(null);
   const key=snap?.track_key;
+  const [revision, refresh] = useState(0);
   useEffect(()=>{
     hydrateCachedTheme();
     let active=true;
     let changed=false;
+    let currentKey: string | null = null;
+    const apply = (snapshot: PlaybackSnapshot | null) => {
+      if (snapshot && currentKey !== snapshot.track_key) {
+        currentKey = snapshot.track_key;
+        publishTick(snapshot.position_ms, snapshot.buffered_ms, stateToCode(snapshot.state));
+      }
+      setSnap(snapshot);
+    };
     const stop=startSyncEventStream(event=>{
-      if(event.kind==="playback_changed"){changed=true;setSnap(event.snapshot);}
+      if(event.kind==="playback_changed"){changed=true;apply(event.snapshot);}
+      else if (event.kind === "lyrics_changed" && event.track_key === currentKey) refresh(n => n + 1);
       else if(event.kind==="theme_changed")applyThemeToDocument(event.theme,false);
     });
-    void ipcPlayerGetSnapshot().then(v=>{if(active&&!changed)setSnap(v);});
+    void ipcPlayerGetSnapshot().then(v=>{if(active&&!changed)apply(v);});
     const sync=()=>setLocked(readDesktop().locked);
     window.addEventListener("storage",sync);
     return ()=>{active=false; stop();window.removeEventListener("storage",sync);};
   },[]);
   useEffect(()=>{
-    if(kind!=="lyrics" || !key)return;
-    let active=true;
-    const stop=startPlaybackTickStream();
-    let unsubscribe=()=>{};
-    void invoke<LyricsEntry|null>("current_desktop_lyrics").then(entry=>{
-      if(!active || !entry || entry.track_key!==key)return;
-      const lines=parseLrcClient(entry.content);
-      if(!lines.length)return;
-      let current=-1;
-      function update(){
-        const time=latestTick.positionMs+(entry?.offset_ms??0);
-        let i=0;
-        while(i+1<lines.length && lines[i+1].timeMs<=time)i++;
-        if(i===current || !lyric.current)return;
-        current=i;
-        lyric.current.textContent=[lines[i].text,lines[i].translation].filter(Boolean).join("\n");
+    if (kind === "lyrics") return startPlaybackTickStream();
+  }, []);
+  const track = snap?.current_track;
+  const fallback = track?.title || "等待播放";
+  useEffect(() => {
+    if (kind !== "lyrics" || !key) return;
+    let active = true;
+    let unsubscribe = () => {};
+    void invoke<LyricsEntry | null>("current_desktop_lyrics").then(entry => {
+      if (!active || !entry || entry.track_key !== key) return;
+      const lines = parseLrcClient(entry.content);
+      let current: number | undefined;
+      function update() {
+        const i = lyricIndexAt(lines, latestTick.positionMs + (entry?.offset_ms ?? 0));
+        if (i === current || !lyric.current) return;
+        current = i;
+        lyric.current.textContent = i < 0 ? fallback :
+          [lines[i].text, lines[i].translation].filter(Boolean).join("\n");
       }
       update();
-      unsubscribe=subscribeLiveTick(update);
-    }).catch(()=>{});
-    return ()=>{active=false;unsubscribe();stop();};
-  },[key]);
-  const track=snap?.current_track;
+      unsubscribe = subscribeLiveTick(update);
+    }).catch(() => {});
+    return () => { active = false; unsubscribe(); };
+  }, [key, revision, fallback]);
   const close=async()=>{saveDesktop({[kind]:false});try{await showFloating(kind,false);}catch{saveDesktop({[kind]:true});}};
   return <div className={"sonora-stage-dark flex h-screen select-none items-center gap-2 px-4 text-white " +
-      (kind==="lyrics"&&locked?"bg-transparent":"glass-dock rounded-2xl bg-slate-950/90")}
+      (kind==="lyrics"&&locked?"bg-transparent":"floating-card")}
     onMouseDown={e=>{if(e.button===0 && !(e.target as Element).closest("button"))void getCurrentWindow().startDragging();}}>
     {kind==="mini"?<>
       <div className="min-w-0 flex-1 cursor-grab">
@@ -66,7 +78,7 @@ export function FloatingPlayer(){
         {snap?.state==="playing"?<Pause size={18}/>:<Play size={18}/>}</button>
       <button aria-label="下一首" onClick={()=>void ipcPlayerNext()}><SkipForward size={17}/></button>
     </>:<div key={key} ref={lyric} className="min-w-0 flex-1 cursor-grab whitespace-pre-line text-center text-2xl font-semibold"
-      style={{textShadow:"0 1px 4px black,0 0 9px black"}}>{track?.title||"等待播放"}</div>}
+      style={{textShadow:"0 1px 4px black,0 0 9px black"}}>{fallback}</div>}
     {(kind==="mini"||!locked) && <button aria-label="关闭浮窗" className="p-1" onClick={()=>void close()}><X size={16}/></button>}
   </div>;
 }

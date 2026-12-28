@@ -1579,7 +1579,9 @@ pub async fn lyrics_get(
                 offset_ms: 0,
                 updated_at: now,
             };
-            return state.db.upsert_online_lyrics_safe(&entry).await;
+            let saved = state.db.upsert_online_lyrics_safe(&entry).await?;
+            notify_lyrics(&state, &saved.track_key);
+            return Ok(saved);
         }
     }
 
@@ -1690,7 +1692,18 @@ pub async fn lyrics_select_candidate(
         offset_ms: 0,
         updated_at: now_secs(),
     };
-    state.db.apply_selected_lyrics(&entry, "采用候选歌词").await
+    let saved = state
+        .db
+        .apply_selected_lyrics(&entry, "采用候选歌词")
+        .await?;
+    notify_lyrics(&state, &saved.track_key);
+    Ok(saved)
+}
+
+fn notify_lyrics(state: &AppState, key: &str) {
+    let _ = state.sync_tx.send(SyncEvent::LyricsChanged {
+        track_key: key.into(),
+    });
 }
 
 #[tauri::command]
@@ -1702,7 +1715,9 @@ pub async fn lyrics_set_offset(
     state
         .db
         .set_lyrics_offset(&track_key, offset_ms, now_secs())
-        .await
+        .await?;
+    notify_lyrics(&state, &track_key);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1725,10 +1740,12 @@ pub async fn lyrics_import_lrc(
         });
     let format = if has_timestamps { "lrc" } else { "plain" };
     let rev_note = note.unwrap_or_else(|| "手动编辑 / 导入".into());
-    state
+    let saved = state
         .db
         .save_user_lyrics(&track_key, format, &normalized, None, &rev_note, now_secs())
-        .await
+        .await?;
+    notify_lyrics(&state, &track_key);
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -1745,10 +1762,12 @@ pub async fn lyrics_restore_revision(
     track_key: String,
     revision_id: i64,
 ) -> Result<LyricsEntry, SonoraError> {
-    state
+    let saved = state
         .db
         .restore_lyrics_revision(&track_key, revision_id, now_secs())
-        .await
+        .await?;
+    notify_lyrics(&state, &track_key);
+    Ok(saved)
 }
 
 // ---- Settings / Cache / Visibility ----

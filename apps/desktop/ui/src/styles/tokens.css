@@ -54,6 +54,26 @@ body,
   user-select: none;
 }
 
+html:not([data-overlay]) { color-scheme: dark; }
+
+/* Keep the native transparent compositor visible outside the card, including
+   at fractional device scales. A root dark color-scheme paints a UA canvas. */
+html[data-overlay],
+html[data-overlay] body,
+html[data-overlay] #root {
+  color-scheme: normal !important;
+  background: transparent !important;
+}
+
+.floating-card {
+  border: 1px solid var(--rim-inner);
+  background: rgba(16, 19, 30, 0.91);
+  border-radius: 16px;
+  clip-path: inset(0 round 16px);
+  overflow: hidden;
+  box-shadow: var(--shadow-contact);
+}
+
 .glass-shell {
   position: relative;
   background: var(--surface-window);

@@ -842,6 +842,9 @@ export interface UpdateStatusSnapshot {
 }
 
 export type SyncEvent =
+  | { kind: "lyrics_changed"; track_key: string }
+  | { kind: "floating_changed"; kind_name: "mini" | "lyrics"; open: boolean }
+  | { kind: "toggle_desktop_lyrics" }
   | { kind: "folders_synced"; count: number }
   | { kind: "folder_tracks_synced"; media_id: number; count: number }
   | { kind: "account_updated"; is_logged_in: boolean; is_vip: boolean }

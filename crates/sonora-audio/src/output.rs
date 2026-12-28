@@ -22,6 +22,7 @@ pub struct RealtimeFlags {
     pub is_playing: AtomicBool,
     pub active_generation: AtomicU64,
     pub played_frames: AtomicU64,
+    track_origin: AtomicU64,
     pub listen_frames: AtomicU64,
     pub underrun_events: AtomicU64,
     pub underrun_count: AtomicU64,
@@ -37,6 +38,7 @@ impl Default for RealtimeFlags {
             is_playing: AtomicBool::new(false),
             active_generation: AtomicU64::new(1),
             played_frames: AtomicU64::new(0),
+            track_origin: AtomicU64::new(0),
             listen_frames: AtomicU64::new(0),
             underrun_events: AtomicU64::new(0),
             underrun_count: AtomicU64::new(0),
@@ -53,9 +55,27 @@ impl RealtimeFlags {
     pub fn flush_generation(&self) -> u64 {
         let next = self.active_generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.played_frames.store(0, Ordering::Release);
+        self.track_origin.store(0, Ordering::Release);
         self.draining_eof.store(false, Ordering::Release);
         self.eof_drained.store(false, Ordering::Release);
         next
+    }
+
+    // Only the engine worker reads/writes the origin. A crossfade must not
+    // reset the callback counter while old frames are still in the output ring.
+    pub(crate) fn start_mixed_track(&self, queued: u64, mixed: u64) {
+        let end = self
+            .played_frames
+            .load(Ordering::Acquire)
+            .saturating_add(queued);
+        self.track_origin
+            .store(end.saturating_sub(mixed), Ordering::Release);
+    }
+
+    pub(crate) fn track_frames(&self) -> u64 {
+        self.played_frames
+            .load(Ordering::Acquire)
+            .saturating_sub(self.track_origin.load(Ordering::Acquire))
     }
 
     pub fn current_generation(&self) -> u64 {
@@ -505,6 +525,21 @@ impl CallbackState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn crossfade_clock_excludes_unheard_pcm_and_resets_on_seek() {
+        let flags = RealtimeFlags::default();
+        flags.played_frames.store(10000, Ordering::Release);
+        flags.start_mixed_track(3000, 2000);
+        assert_eq!(flags.track_frames(), 0);
+        flags.played_frames.fetch_add(1500, Ordering::Relaxed);
+        assert_eq!(flags.track_frames(), 500);
+        flags.start_mixed_track(500, 1800);
+        assert_eq!(flags.track_frames(), 1300);
+        flags.flush_generation();
+        flags.played_frames.store(123, Ordering::Release);
+        assert_eq!(flags.track_frames(), 123);
+    }
+
     use super::*;
 
     #[test]

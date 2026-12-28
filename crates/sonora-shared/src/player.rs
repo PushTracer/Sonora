@@ -226,6 +226,14 @@ pub struct FftFrame {
     reason = "Low-frequency IPC DTO with an existing public constructor contract"
 )]
 pub enum SyncEvent {
+    LyricsChanged {
+        track_key: String,
+    },
+    FloatingChanged {
+        kind_name: String,
+        open: bool,
+    },
+    ToggleDesktopLyrics,
     FoldersSynced {
         count: usize,
     },

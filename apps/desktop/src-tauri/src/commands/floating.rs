@@ -34,6 +34,32 @@ fn d03_negative_origin_and_disconnected_monitor() {
     assert!(visible(4000, -900, 3840, -1024, 1600, 1024));
 }
 
+pub(crate) fn announce(app: &AppHandle, kind: &str, open: bool) {
+    #[cfg(target_os = "linux")]
+    if kind == "lyrics" {
+        if let Some(item) = app.try_state::<tauri::menu::MenuItem<tauri::Wry>>() {
+            let _ = item.set_text(if open {
+                "隐藏桌面歌词"
+            } else {
+                "显示桌面歌词"
+            });
+        }
+    }
+    let _ = app
+        .state::<AppState>()
+        .sync_tx
+        .send(SyncEvent::FloatingChanged {
+            kind_name: kind.into(),
+            open,
+        });
+}
+
+#[tauri::command]
+pub async fn desktop_lyrics_visible(app: AppHandle) -> bool {
+    app.get_webview_window("lyrics")
+        .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
+}
+
 #[tauri::command]
 pub async fn configure_floating(
     app: AppHandle,
@@ -43,7 +69,9 @@ pub async fn configure_floating(
     locked: bool,
 ) -> Result<(), SonoraError> {
     if !matches!(kind.as_str(), "mini" | "lyrics")
-        || (window.label() != "main" && (window.label() != kind || open))
+        || !(window.label() == "main"
+            || (window.label() == "tray-menu" && kind == "lyrics")
+            || (window.label() == kind && !open))
     {
         return Err(SonoraError::InvalidInput("无权操作此窗口".into()));
     }
@@ -97,6 +125,10 @@ pub async fn configure_floating(
         win.center().map_err(err)?;
     }
     win.show().map_err(err)?;
+    if win.is_minimized().map_err(err)? {
+        win.unminimize().map_err(err)?;
+    }
+    announce(&app, &kind, true);
     Ok(())
 }
 

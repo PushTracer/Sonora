@@ -1,6 +1,6 @@
 import { LyricOptions,loadStyle } from "./LyricOptions";
 import { ipcSearchCancel } from "../lib/ipc";
-import { parseLrcClient } from "../lib/lrc";
+import { embeddedOffset, lyricIndexAt, parseLrcClient } from "../lib/lrc";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import {
@@ -154,7 +154,7 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
   const [content, setContent] = useState("");
   const [source, setSource] = useState("loading");
   const [offsetMs, setOffsetMs] = useState(0);
-  const [activeIdx, setActiveIdx] = useState(0);
+  const [activeIdx, setActiveIdx] = useState(-1);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [manualPaused, setManualPaused] = useState(false);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
@@ -202,7 +202,7 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
     setSource("loading");
     setContent("");
     setOffsetMs(0);
-    setActiveIdx(0);
+    setManualPaused(false);
     setInlineNotice(null);
     setPickerOpen(false);
     setPreviewCand(null);
@@ -223,39 +223,29 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
   }, [active, trackKey, track.bvid, track.cid, track.title, track.owner_name]);
 
   const lines = useMemo(() => parseLrcClient(content), [content]);
-  const linesRef = useRef(lines);
-  linesRef.current = lines;
-  const offsetRef = useRef(offsetMs);
-  offsetRef.current = offsetMs;
   const lastIdxRef = useRef(-1);
-
   useEffect(() => {
     if (!active) return;
-    lastIdxRef.current = -1;
-    return subscribeLiveTick((frame) => {
-      const list = linesRef.current;
-      if (list.length === 0) return;
-      const target = frame.positionMs + offsetRef.current;
-      let idx = 0;
-      for (let i = 0; i < list.length; i++) {
-        if (list[i].timeMs <= target) idx = i;
-        else break;
-      }
+    const update = () => {
+      const target = latestTick.positionMs + offsetMs;
+      const idx = lyricIndexAt(lines, target);
       if (idx !== lastIdxRef.current) {
         lineRefs.current[lastIdxRef.current]?.querySelectorAll("[data-word]").forEach(el=>el.removeAttribute("data-lit"));
         lastIdxRef.current = idx;
         setActiveIdx(idx);
       }
-      if(list[idx]?.words) {
-        const words=lineRefs.current[idx]?.querySelectorAll<HTMLElement>("[data-word]");
-        words?.forEach(el=>el.toggleAttribute("data-lit",Number(el.dataset.word)<=target));
+      if (lines[idx]?.words) {
+        lineRefs.current[idx]?.querySelectorAll<HTMLElement>("[data-word]").forEach(el =>
+          el.toggleAttribute("data-lit", Number(el.dataset.word) <= target));
       }
-    });
-  }, [trackKey, active]);
+    };
+    update();
+    return subscribeLiveTick(update);
+  }, [trackKey, active, lines, offsetMs]);
 
   useEffect(() => {
     if (manualPaused || lines.length === 0) return;
-    const el = lineRefs.current[activeIdx];
+    const el = lineRefs.current[Math.max(0, activeIdx)];
     if (el && scrollRef.current) {
       el.scrollIntoView({ behavior: style.smooth && !matchMedia("(prefers-reduced-motion: reduce)").matches ? "smooth" : "instant", block: "center" });
     }
@@ -267,13 +257,15 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
     idleTimerRef.current = window.setTimeout(() => setManualPaused(false), 3000);
   };
 
+  // Serialize saves so rapid clicks cannot commit an older offset last.
+  const pendingOffset = useRef(Promise.resolve());
   const adjustOffset = (delta: number) => {
     const key = trackKey;
     const next = offsetMs + delta;
     setOffsetMs(next);
-    void ipcLyricsSetOffset(key, next).catch(() => {
+    pendingOffset.current = pendingOffset.current.then(() => ipcLyricsSetOffset(key, next)).catch(() => {
       if (activeTrackKeyRef.current === key) {
-        setOffsetMs((cur) => cur - delta);
+        setOffsetMs((cur) => cur === next ? cur - delta : cur);
         flashNotice("保存歌词偏移失败");
       }
     });
@@ -410,7 +402,7 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
   };
 
   const handleInsertTimestamp = () => {
-    const tag = formatTs(latestTick.positionMs);
+    const tag = formatTs(latestTick.positionMs + offsetMs + embeddedOffset(draftText));
     const el = editorRef.current;
     if (!el) {
       setDraftText((prev) => (prev ? `${prev}\n${tag}` : tag));
@@ -464,11 +456,11 @@ export function LyricsStage({ track, active }: LyricsStageProps) {
             <LyricOptions key={trackKey} trackKey={trackKey} source={source} style={style} change={change}/>
             {lines.length > 0 && (
               <div className="flex items-center gap-1 rounded-full border border-white/10 bg-black/35 px-2 py-0.5 backdrop-blur-md tabular-nums">
-                <button type="button" onClick={() => adjustOffset(-100)} className="hover:text-white" title="提前 100ms">
+                <button type="button" onClick={() => adjustOffset(-100)} className="hover:text-white" title="歌词延后 100ms">
                   <Minus size={11} />
                 </button>
                 <span className="px-1 text-[10px] text-white/75">{offsetMs >= 0 ? `+${offsetMs}` : offsetMs}ms</span>
-                <button type="button" onClick={() => adjustOffset(100)} className="hover:text-white" title="延后 100ms">
+                <button type="button" onClick={() => adjustOffset(100)} className="hover:text-white" title="歌词提前 100ms">
                   <Plus size={11} />
                 </button>
               </div>

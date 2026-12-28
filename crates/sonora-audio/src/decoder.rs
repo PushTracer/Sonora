@@ -61,13 +61,17 @@ fn map_symphonia_error(err: SymphoniaError, context: &str) -> SonoraError {
 
 /// Pure-Rust Symphonia decoder supporting fMP4 (`.m4s`), Hi-Res FLAC, AAC, MP3, OGG, and PCM.
 pub struct SymphoniaDecoder {
-    format: Box<dyn FormatReader>,
+    format: Option<Box<dyn FormatReader>>,
+    native_flac: bool,
+    last_packet_ts: u64,
     decoder: Box<dyn Decoder>,
     track_id: u32,
     sample_rate: u32,
     channels: u16,
     bit_depth: Option<u16>,
     duration_ms: Option<u64>,
+    time_base: Option<symphonia::core::units::TimeBase>,
+    preroll_frames: usize,
     sample_buf: Option<SampleBuffer<f32>>,
 }
 
@@ -87,7 +91,13 @@ impl SymphoniaDecoder {
         extension_hint: Option<&str>,
         seekable_flag: Option<Arc<AtomicBool>>,
     ) -> Result<Self, SonoraError> {
-        let mss = MediaSourceStream::new(source, Default::default());
+        use symphonia::core::io::{ReadBytes, SeekBuffered};
+        let mut mss = MediaSourceStream::new(source, Default::default());
+        let mut magic = [0u8; 4];
+        mss.read_buf_exact(&mut magic)
+            .map_err(|e| map_symphonia_io_error(&e, "read header"))?;
+        mss.seek_buffered_rev(magic.len());
+        let native_flac = magic == *b"fLaC" && (mss.is_seekable() || seekable_flag.is_some());
         let mut hint = Hint::new();
         if let Some(ext) = extension_hint {
             hint.with_extension(ext);
@@ -143,13 +153,17 @@ impl SymphoniaDecoder {
             .map_err(|e| SonoraError::Decode(format!("failed to create codec decoder: {e}")))?;
 
         Ok(Self {
-            format,
+            format: Some(format),
+            native_flac,
+            last_packet_ts: 0,
             decoder,
             track_id,
             sample_rate,
             channels,
             bit_depth,
             duration_ms,
+            time_base: params.time_base,
+            preroll_frames: 0,
             sample_buf: None,
         })
     }
@@ -176,29 +190,66 @@ impl DecoderBackend for SymphoniaDecoder {
         let secs = position_ms / 1000;
         let frac = (position_ms % 1000) as f64 / 1000.0;
         let time = Time::new(secs, frac);
-        match self.format.seek(
+        // Symphonia 0.5 retains the native FLAC parser's last header when a
+        // backwards seek lands exactly on a sync word. Re-probe only this format
+        // so earlier blocks are not mistaken for out-of-order data through EOF.
+        let unavailable = || SonoraError::Decode("reader unavailable after seek".into());
+        if self.native_flac
+            && (u128::from(position_ms) * u128::from(self.sample_rate)
+                < u128::from(self.last_packet_ts) * 1000)
+        {
+            use std::io::Seek;
+            let mut stream = self.format.take().ok_or_else(unavailable)?.into_inner();
+            stream
+                .rewind()
+                .map_err(|e| map_symphonia_io_error(&e, "rewind FLAC"))?;
+            self.format = Some(
+                symphonia::default::get_probe()
+                    .format(
+                        &Hint::new(),
+                        stream,
+                        &FormatOptions {
+                            enable_gapless: true,
+                            ..Default::default()
+                        },
+                        &MetadataOptions::default(),
+                    )
+                    .map_err(|e| map_symphonia_error(e, "reset FLAC reader"))?
+                    .format,
+            );
+            self.last_packet_ts = 0;
+        }
+        let format = self.format.as_mut().ok_or_else(unavailable)?;
+        let landing = match format.seek(
             SeekMode::Accurate,
             SeekTo::Time {
                 time,
                 track_id: Some(self.track_id),
             },
         ) {
-            Ok(_) => {}
-            Err(SymphoniaError::SeekError(_) | SymphoniaError::Unsupported(_)) => {
-                self.format
-                    .seek(
-                        SeekMode::Coarse,
-                        SeekTo::Time {
-                            time,
-                            track_id: Some(self.track_id),
-                        },
-                    )
-                    .map_err(|e| map_symphonia_error(e, "seek failed"))?;
-            }
+            Ok(landing) => landing,
+            Err(SymphoniaError::SeekError(_) | SymphoniaError::Unsupported(_)) => format
+                .seek(
+                    SeekMode::Coarse,
+                    SeekTo::Time {
+                        time,
+                        track_id: Some(self.track_id),
+                    },
+                )
+                .map_err(|e| map_symphonia_error(e, "seek failed"))?,
             Err(e) => {
                 return Err(map_symphonia_error(e, "seek failed"));
             }
-        }
+        };
+        // A successful seek positions the demuxer at a packet boundary. Decode
+        // preroll for codec state, but don't play it or count it on the output clock.
+        let ticks = landing.required_ts.saturating_sub(landing.actual_ts);
+        let frames = self.time_base.map_or(u128::from(ticks), |tb| {
+            let denom = u128::from(tb.denom.max(1));
+            (u128::from(ticks) * u128::from(tb.numer) * u128::from(self.sample_rate) + denom / 2)
+                / denom
+        });
+        self.preroll_frames = usize::try_from(frames).unwrap_or(usize::MAX);
         self.decoder.reset();
         Ok(())
     }
@@ -207,7 +258,12 @@ impl DecoderBackend for SymphoniaDecoder {
         out.clear();
         let mut consecutive_decode_errors = 0usize;
         loop {
-            let packet = match self.format.next_packet() {
+            let packet = match self
+                .format
+                .as_mut()
+                .ok_or_else(|| SonoraError::Decode("reader unavailable after seek".into()))?
+                .next_packet()
+            {
                 Ok(p) => p,
                 Err(SymphoniaError::IoError(ref e))
                     if e.kind() == std::io::ErrorKind::UnexpectedEof =>
@@ -227,6 +283,7 @@ impl DecoderBackend for SymphoniaDecoder {
                 continue;
             }
 
+            self.last_packet_ts = packet.ts();
             let decoded = match self.decoder.decode(&packet) {
                 Ok(d) => {
                     consecutive_decode_errors = 0;
@@ -254,6 +311,9 @@ impl DecoderBackend for SymphoniaDecoder {
             let spec = *decoded.spec();
             let ch = spec.channels.count().max(1);
             let frames = decoded.frames();
+            let skip = self.preroll_frames.min(frames);
+            self.preroll_frames -= skip;
+            let frames = frames - skip;
             if frames == 0 {
                 continue;
             }
@@ -261,11 +321,11 @@ impl DecoderBackend for SymphoniaDecoder {
             let buf = self
                 .sample_buf
                 .get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
-            if buf.capacity() < frames * ch {
+            if buf.capacity() < decoded.frames() * ch {
                 *buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
             }
             buf.copy_interleaved_ref(decoded);
-            let samples = buf.samples();
+            let samples = &buf.samples()[skip * ch..];
 
             out.reserve(frames * 2);
             if ch == 1 {
@@ -435,6 +495,29 @@ mod tests {
         }
         fn byte_len(&self) -> Option<u64> {
             Some(self.data.len() as u64)
+        }
+    }
+
+    #[test]
+    fn seek_trims_preroll_to_requested_sample_on_repeated_jumps() {
+        let mut dec = SymphoniaDecoder::open(
+            Box::new(std::io::Cursor::new(make_test_flac_stream(64, 4))),
+            Some("flac"),
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        for ms in [1230, 250, 3000, 0, 1500] {
+            dec.seek_ms(ms).unwrap();
+            let mut frames = 0;
+            while let DecodeStatus::Frames(n) = dec.decode_stereo_f32(&mut out).unwrap() {
+                assert_eq!(out.len(), 2 * n);
+                frames += n;
+            }
+            assert_eq!(
+                frames,
+                64 * 4096 - (ms * 44100 / 1000) as usize,
+                "seek {ms}"
+            );
         }
     }
 

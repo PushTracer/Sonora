@@ -215,6 +215,9 @@ pub async fn subscribe_sync_events(
                             SyncEvent::PlaybackChanged { .. }
                                 | SyncEvent::DeviceStatusChanged { .. }
                                 | SyncEvent::ThemeChanged { .. }
+                                | SyncEvent::LyricsChanged { .. }
+                                | SyncEvent::FloatingChanged { .. }
+                                | SyncEvent::ToggleDesktopLyrics
                         )
                     {
                         continue;

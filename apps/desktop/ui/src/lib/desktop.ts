@@ -14,6 +14,15 @@ export function readDesktop():DesktopPrefs {
 export function showFloating(kind:"mini"|"lyrics", open:boolean, locked=false) {
   return invoke<void>("configure_floating",{kind,open,locked});
 }
+export const lyricsVisible = () => invoke<boolean>("desktop_lyrics_visible");
+
+export async function toggleDesktopLyrics() {
+  const open = !(await lyricsVisible());
+  await showFloating("lyrics", open, readDesktop().locked);
+  saveDesktop({ lyrics: open });
+  return open;
+}
+
 export const setKeys = (keys:string[]) => invoke<void>("configure_hotkeys",{keys});
 export function saveDesktop(patch:Partial<DesktopPrefs>){
   localStorage.setItem(desktopKey,JSON.stringify({...readDesktop(),...patch}));

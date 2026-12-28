@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { lyricsVisible, toggleDesktopLyrics } from "../lib/desktop";
+import { useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertCircle,
   Disc3,
   ExternalLink,
   Loader2,
+  Captions,
   Pause,
   Play,
   Power,
@@ -45,7 +47,30 @@ export function TrayMenuApp() {
   const [deviceStatus, setDeviceStatus] = useState<AudioDeviceStatus | null>(null);
   const [perfOpen, setPerfOpen] = useState(false);
 
+  const [lyricsOpen, setLyricsOpen] = useState(false);
+  const [lyricsError, setLyricsError] = useState(false);
+  const busy = useRef(false);
+  const visibilityRequest = useRef(0);
+  const toggleLyrics = async () => {
+    if (busy.current) return;
+    busy.current = true;
+    visibilityRequest.current++;
+    try {
+      setLyricsOpen(await toggleDesktopLyrics());
+      setLyricsError(false);
+      await ipcWindowHideTrayMenu();
+    } catch {
+      setLyricsError(true);
+    } finally {
+      busy.current = false;
+    }
+  };
+
   const refreshState = () => {
+    const request = ++visibilityRequest.current;
+    void lyricsVisible().then(open => {
+      if (request === visibilityRequest.current) setLyricsOpen(open);
+    }).catch(() => setLyricsError(true));
     void ipcPlayerGetSnapshot().then(setSnap);
     void ipcPlayerGetDeviceStatus()
       .then(setDeviceStatus)
@@ -67,6 +92,11 @@ export function TrayMenuApp() {
     const stopSync = startSyncEventStream((evt) => {
       if (evt.kind === "playback_changed") {
         setSnap(evt.snapshot);
+      } else if (evt.kind === "floating_changed" && evt.kind_name === "lyrics") {
+        visibilityRequest.current++;
+        setLyricsOpen(evt.open);
+      } else if (evt.kind === "toggle_desktop_lyrics") {
+        void toggleLyrics();
       } else if (evt.kind === "device_status_changed") {
         setDeviceStatus(evt.status);
       } else if (evt.kind === "theme_changed") {
@@ -205,6 +235,15 @@ export function TrayMenuApp() {
           >
             <ExternalLink size={14} strokeWidth={1.75} className="text-indigo-300" />
             <span>打开 Sonora</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void toggleLyrics()}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-white/88 transition hover:bg-white/10 hover:text-white"
+          >
+            <Captions size={14} strokeWidth={1.75} className="text-sky-300" />
+            <span>{lyricsOpen ? "隐藏桌面歌词" : "显示桌面歌词"}</span>
+            {lyricsError && <span role="status" className="text-rose-200">请重试</span>}
           </button>
           <button
             type="button"

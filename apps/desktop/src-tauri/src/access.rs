@@ -1,6 +1,8 @@
 use tauri::{ipc::Invoke, Runtime};
 
 const TRAY: &[&str] = &[
+    "desktop_lyrics_visible",
+    "configure_floating",
     "player_get_snapshot",
     "player_get_device_status",
     "player_next",
@@ -138,6 +140,11 @@ mod tests {
             }
         }
         assert!(allowed("tray-menu", "player_next"));
+        for cmd in ["desktop_lyrics_visible", "configure_floating"] {
+            assert!(allowed("tray-menu", cmd));
+            assert!(!allowed("perf-monitor", cmd));
+            assert!(!allowed("unknown", cmd));
+        }
         assert!(!allowed("perf-monitor", "player_next"));
         assert!(allowed("perf-monitor", "perf_get_metrics"));
         assert!(!allowed("tray-menu", "perf_get_metrics"));

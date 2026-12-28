@@ -1,7 +1,7 @@
 import { useThemeRules } from "./lib/themeRules";
 import { MotionConfig } from "motion/react";
 import { Dialog } from "./components/Dialog";
-import { restoreDesktop } from "./lib/desktop";
+import { restoreDesktop, saveDesktop } from "./lib/desktop";
 import { draggedTracks, selectRows } from "./lib/selection";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -317,6 +317,8 @@ export function App() {
     const stopSync = startSyncEventStream((evt) => {
       if (evt.kind === "playback_changed") {
         applySnapshot(evt.snapshot);
+      } else if (evt.kind === "floating_changed") {
+        saveDesktop({[evt.kind_name]: evt.open});
       } else if (evt.kind === "queue_changed") {
         setQueue(evt.queue);
       } else if (evt.kind === "device_status_changed") {

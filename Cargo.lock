@@ -4472,7 +4472,7 @@ dependencies = [
 
 [[package]]
 name = "sonora-audio"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "biquad",
  "cpal",
@@ -4492,7 +4492,7 @@ dependencies = [
 
 [[package]]
 name = "sonora-bili"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "governor",
  "md5",
@@ -4511,7 +4511,7 @@ dependencies = [
 
 [[package]]
 name = "sonora-desktop"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "reqwest 0.12.28",
  "rfd",
@@ -4538,7 +4538,7 @@ dependencies = [
 
 [[package]]
 name = "sonora-os"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "global-hotkey",
  "raw-window-handle",
@@ -4551,7 +4551,7 @@ dependencies = [
 
 [[package]]
 name = "sonora-shared"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4560,7 +4560,7 @@ dependencies = [
 
 [[package]]
 name = "sonora-store"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "image",

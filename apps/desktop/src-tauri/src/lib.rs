@@ -777,7 +777,7 @@ pub fn run() {
                 WebviewUrl::App("index.html#tray".into()),
             )
             .title("Sonora Tray")
-            .inner_size(276.0, 260.0)
+            .inner_size(276.0, 296.0)
             .decorations(false)
             .transparent(true)
             .background_color(Color(0, 0, 0, 0))
@@ -834,7 +834,7 @@ pub fn run() {
                                 MouseButton::Right => {
                                     if let Some(tw) = handle.get_webview_window("tray-menu") {
                                         let popup_w = 276.0_f64;
-                                        let popup_h = 260.0_f64;
+                                        let popup_h = 296.0_f64;
                                         let monitor = tw
                                             .monitor_from_point(position.x, position.y)
                                             .ok()
@@ -879,7 +879,16 @@ pub fn run() {
             // AppIndicator exposes menu events instead of TrayIconEvent::Click.
             #[cfg(target_os = "linux")]
             {
+                let lyrics_item = tauri::menu::MenuItem::with_id(
+                    app,
+                    "lyrics",
+                    "显示桌面歌词",
+                    true,
+                    None::<&str>,
+                )?;
+                app.manage(lyrics_item.clone());
                 let menu = tauri::menu::MenuBuilder::new(app)
+                    .item(&lyrics_item)
                     .text("show", "打开 Sonora")
                     .text("quit", "退出")
                     .build()?;
@@ -887,6 +896,12 @@ pub fn run() {
                     .menu(&menu)
                     .on_menu_event(|handle, event| match event.id().as_ref() {
                         "show" => commands::window_show_main(handle.clone()),
+                        "lyrics" => {
+                            let _ = handle
+                                .state::<AppState>()
+                                .sync_tx
+                                .send(SyncEvent::ToggleDesktopLyrics);
+                        }
                         "quit" => {
                             tauri::async_runtime::spawn(commands::app_quit(handle.clone()));
                         }
@@ -961,6 +976,7 @@ pub fn run() {
                     window
                         .state::<channels::Subscriptions>()
                         .close_window(window.label());
+                    commands::floating::announce(window.app_handle(), window.label(), false);
                 }
                 WindowEvent::Focused(false) if window.label() == "tray-menu" => {
                     let _ = window.hide();
@@ -1083,6 +1099,7 @@ pub fn run() {
             commands::player_set_skip_on_error,
             commands::floating::configure_hotkeys,
             commands::floating::configure_floating,
+            commands::floating::desktop_lyrics_visible,
             commands::floating::current_desktop_lyrics,
             commands::player_seek,
             commands::player_practice_loop,

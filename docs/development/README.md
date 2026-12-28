@@ -4,7 +4,7 @@
 
 ## 在本机继续
 
-当前由 Codex 直接开发。每个阶段同步 Cargo、Tauri 和前端版本，本地验证通过后推送代码到 GitHub。等待该提交的 GitHub Actions CI 全部通过，再为同一提交打标签，发布对应的 Windows x64 便携包和 SHA-256 校验文件。若 CI 失败，修复并重新验证新提交。上传后核对远端标签指向、附件摘要和最新正式版。不要自动启动 agy。
+当前由 Codex 直接开发。每个阶段同步 Cargo、Tauri 和前端版本，本地验证通过后推送代码到 GitHub。等待该提交的 GitHub Actions CI 全部通过，再为同一提交打标签，按[分发与回退](DISTRIBUTION.md)发布 Windows x64 便携包、签名更新安装器、Linux deb 与校验文件。macOS 独立构建成功后补发到同一版本。若 CI 失败，修复并重新验证新提交。上传后核对远端标签指向、附件摘要和最新正式版。不要自动启动 agy。
 
 ### 旧版 Antigravity 脚本（已停用）
 
