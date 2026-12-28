@@ -54,6 +54,72 @@ pub fn generate_stable_item_id() -> String {
     )
 }
 
+fn rename_for_restore(from: &Path, to: &Path) -> std::io::Result<()> {
+    // Windows can briefly deny replacement after sqlx closes its worker.
+    // Only retry sharing/lock violations and access denied, off the async runtime.
+    for attempt in 0..=20 {
+        match std::fs::rename(from, to) {
+            Err(e)
+                if cfg!(windows)
+                    && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+                    && attempt < 20 =>
+            {
+                std::thread::sleep(Duration::from_millis(50))
+            }
+            result => return result,
+        }
+    }
+    unreachable!()
+}
+
+fn replace_offline_database(dest: &Path, backup: &Path) -> std::io::Result<()> {
+    use std::fs;
+    let staging = dest.with_extension(format!("{}.restore", generate_stable_item_id()));
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::create_dir(&staging)?;
+    let tmp = staging.join("snapshot");
+    let mut moved = Vec::new();
+    let result = (|| {
+        fs::copy(backup, &tmp)?;
+        // Keep the original database and its journals recoverable until commit.
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut name = dest.as_os_str().to_owned();
+            name.push(suffix);
+            let original = PathBuf::from(name);
+            let saved = staging.join(suffix);
+            match rename_for_restore(&original, &saved) {
+                Ok(()) => moved.push((original, saved)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        // Same volume, single replacement. Never unlink the original first.
+        rename_for_restore(&tmp, dest)
+    })();
+    if let Err(error) = &result {
+        let _ = fs::remove_file(&tmp);
+        for (original, saved) in moved.iter().rev() {
+            rename_for_restore(saved, original).map_err(|e| {
+                std::io::Error::new(
+                    e.kind(),
+                    format!(
+                        "{error}; journal recovery failed, retained {}: {e}",
+                        saved.display()
+                    ),
+                )
+            })?;
+        }
+    } else {
+        for (_, saved) in moved {
+            let _ = fs::remove_file(saved);
+        }
+    }
+    let _ = fs::remove_dir(&staging);
+    result
+}
+
 fn now_unix_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -652,34 +718,18 @@ impl Database {
         }
     }
 
-    /// Restores a database file from a verified backup and cleans stale WAL/SHM sidecar files.
+    /// Offline restore only. All application pools must already be closed.
     pub async fn restore_from_backup(
         db_path: &Path,
         backup_path: &Path,
     ) -> Result<(), SonoraError> {
         Self::verify_sqlite_file_integrity(backup_path).await?;
-        if let Some(parent) = db_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| SonoraError::Database(format!("failed to create restore dir: {e}")))?;
-        }
-        let tmp_path = db_path.with_extension("restore.tmp");
-        std::fs::copy(backup_path, &tmp_path).map_err(|e| {
-            SonoraError::Database(format!("failed to copy backup to temp file: {e}"))
-        })?;
-
-        for suffix in ["-wal", "-shm"] {
-            let sidecar = PathBuf::from(format!("{}{}", db_path.to_string_lossy(), suffix));
-            if sidecar.exists() {
-                let _ = std::fs::remove_file(&sidecar);
-            }
-        }
-        if db_path.exists() {
-            let _ = std::fs::remove_file(db_path);
-        }
-        std::fs::rename(&tmp_path, db_path).map_err(|e| {
-            SonoraError::Database(format!("failed to replace db with restored backup: {e}"))
-        })?;
-        Ok(())
+        let dest = db_path.to_owned();
+        let backup = backup_path.to_owned();
+        tokio::task::spawn_blocking(move || replace_offline_database(&dest, &backup))
+            .await
+            .map_err(|e| SonoraError::Database(format!("restore worker failed: {e}")))?
+            .map_err(|e| SonoraError::Database(format!("restore failed: {e}")))
     }
 
     fn backup_dir_for(db_path: &Path) -> PathBuf {
@@ -7899,6 +7949,39 @@ mod tests {
         assert_eq!(album.len(), 2);
         assert_eq!(album[0].track_key, "BV1ALBUM:101");
         assert_eq!(album[1].track_key, "BV1ALBUM:102");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn r04_restore_retries_transient_locks_and_rolls_back_on_persistent_locks() {
+        use std::fs;
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(generate_stable_item_id());
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("sonora.db");
+        let wal = dir.join("sonora.db-wal");
+        let backup = dir.join("snapshot");
+        fs::write(&path, b"original").unwrap();
+        fs::write(&wal, b"pending").unwrap();
+        fs::write(&backup, b"restored").unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        assert!(replace_offline_database(&path, &backup).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert_eq!(fs::read(&wal).unwrap(), b"pending");
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(125));
+            drop(lock);
+        });
+        replace_offline_database(&path, &backup).unwrap();
+        release.join().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"restored");
+        assert!(!wal.exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
