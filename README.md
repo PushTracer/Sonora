@@ -10,6 +10,7 @@
 <p>流式解码 · 时间码片段截取 · 景深歌词舞台 · 可扩展主题插件生态</p>
 
 <p>
+  <a href="https://pushtracer.github.io/Sonora/"><img src="https://img.shields.io/badge/Website-Sonora-0071e3?style=flat-square" alt="Website" /></a>
   <a href="https://github.com/PushTracer/Sonora/releases/latest"><img src="https://img.shields.io/github/v/release/PushTracer/Sonora?style=flat-square&label=Release&color=6c8bff" alt="Release" /></a>
   <a href="https://github.com/PushTracer/Sonora/actions"><img src="https://img.shields.io/github/actions/workflow/status/PushTracer/Sonora/ci.yml?style=flat-square&label=CI&color=10b981" alt="CI" /></a>
   <img src="https://img.shields.io/badge/Rust-2021-6c8bff?style=flat-square&logo=rust&logoColor=white" alt="Rust" />
@@ -20,6 +21,7 @@
 </p>
 
 <p>
+  <a href="https://pushtracer.github.io/Sonora/">官方网站</a> ·
   <a href="#视觉画廊">视觉画廊</a> ·
   <a href="#核心特性">核心特性</a> ·
   <a href="#主题与插件生态">主题与插件</a> ·
